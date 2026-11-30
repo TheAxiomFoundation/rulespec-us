@@ -72,6 +72,23 @@ def test_a_composition_counts_its_derived_rules_and_not_its_parameters():
     assert check.composition_rule_names(COMPOSITION) == ["joined_total"]
 
 
+def test_a_rules_list_at_column_zero_counts_the_same():
+    flat = "\n".join(
+        line[2:] if line.startswith("  ") and not line.startswith("  kind: composition") and not line.startswith("  summary") and not line.startswith("  - us:") else line
+        for line in COMPOSITION.splitlines()
+    )
+    assert "\n- name: joined_total" in flat
+    assert check.composition_rule_names(flat) == ["joined_total"]
+
+
+def test_a_nested_name_list_inside_a_rule_is_not_a_rule():
+    text = COMPOSITION.replace(
+        "        formula: a + b\n",
+        "        formula: a + b\n    metadata:\n      atoms:\n        - name: inner\n          kind: derived\n",
+    )
+    assert check.composition_rule_names(text) == ["joined_total"]
+
+
 def test_a_provision_module_and_an_imports_only_composition_hold_none():
     assert check.composition_rule_names(PROVISION) is None
     assert check.composition_rule_names(IMPORTS_ONLY) == []

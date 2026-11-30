@@ -28,8 +28,8 @@ from pathlib import Path
 BASELINE_NAME = "provision-rooted-baseline.json"
 
 _COMPOSITION_KIND = re.compile(r"^\s{2,}kind:\s*composition\s*$", re.MULTILINE)
-_RULE_START = re.compile(r"^  - name:\s*(\S+)\s*$", re.MULTILINE)
-_RULE_KIND = re.compile(r"^    kind:\s*(\S+)\s*$", re.MULTILINE)
+_RULES_KEY = re.compile(r"^rules:[ \t]*$", re.MULTILINE)
+_RULE_START = re.compile(r"^(?P<indent>[ ]*)- name:\s*(?P<name>\S+)\s*$", re.MULTILINE)
 _TRANSFORMATIONS = re.compile(r"^transformations:[ \t]*\n((?:[ \t]+.*\n|[ \t]*\n)*)", re.MULTILINE)
 _ENTRY = re.compile(r"^  - ", re.MULTILINE)
 
@@ -51,13 +51,27 @@ def composition_rule_names(text: str) -> list[str] | None:
     """
     if not _COMPOSITION_KIND.search(_module_header(text)):
         return None
+    rules = _RULES_KEY.search(text)
+    if rules is None:
+        return []
+    body = text[rules.end() :]
+    next_key = re.search(r"^[A-Za-z_]", body, re.MULTILINE)
+    if next_key:
+        body = body[: next_key.start()]
+    # The list items of `rules:` may sit at column 0 or be indented; take the
+    # shallowest `- name:` as the item indent, so a nested list is not a rule.
+    starts = list(_RULE_START.finditer(body))
+    if not starts:
+        return []
+    indent = min(len(match.group("indent")) for match in starts)
+    starts = [match for match in starts if len(match.group("indent")) == indent]
+    kind_line = re.compile(rf"^{' ' * (indent + 2)}kind:\s*(\S+)\s*$", re.MULTILINE)
     names = []
-    starts = list(_RULE_START.finditer(text))
     for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        kind = _RULE_KIND.search(text, match.end(), end)
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(body)
+        kind = kind_line.search(body, match.end(), end)
         if kind and kind.group(1) == "derived":
-            names.append(match.group(1))
+            names.append(match.group("name"))
     return names
 
 
