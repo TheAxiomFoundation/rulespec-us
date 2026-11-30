@@ -1,15 +1,15 @@
-# rulespec-us Agent Notes
+# rulespec-us agent notes
 
-This repo stores US federal RuleSpec encodings and source registry metadata.
+This repository holds the United States RuleSpec encodings in one directory per jurisdiction: `us/` for federal rules and `us-<code>/` for each state and the District of Columbia (for example `us-ca/`). `programs/` holds the declarative program specs that assemble those rules.
 
 ## Do
 
-- Put RuleSpec encodings under `statutes/`, `regulations/`, or `policies/`.
+- Put RuleSpec encodings inside a jurisdiction directory, under `statutes/`, `regulations/`, `policies/` or `legislation/` (for example `us/statutes/7/2015/e.yaml` or `us-ca/regulations/mpp/63-300/1.yaml`), never at the repository root.
 - Put tests beside each encoding as `.test.yaml`.
-- Keep only source registry or manifest metadata under `sources/` when needed.
+- For source material, keep only source registry or manifest metadata, when needed, and no source documents. The repository has no `sources/` directory, and the allow-list in `.axiom/repository-structure.yaml` does not permit one at the root.
 
-## Do Not
+## Do not
 
 - Add singular rule roots, separate parameter/test fixture files, or generated formula artifacts.
-- Put unrelated jurisdiction materials here.
+- Put unrelated jurisdiction materials here, such as another country's rules. State law does belong here, in that state's directory. The directory sets the jurisdiction in each durable id: `us-ca/regulations/mpp/63-300/1.yaml` is `us-ca:regulations/mpp/63-300/1`.
 - Add generated source payloads to Git.
