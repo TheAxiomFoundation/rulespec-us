@@ -1,0 +1,110 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Beginning on or after January 1, 2015, but beginning no later than October 1, 2015, a family participating in the food stamp program whose federally funded household benefit is less than $30 per month shall receive locally funded benefits to bring the household’s total benefit to $30 per month.
+  source_verification:
+    corpus_citation_path: us-dc/statute/4/4-261.04
+    source_sha256: 08963bac6a536ce50aa29d5179220b754e9dc2a6ec813388c325a1225a2aa123
+  proof_validation:
+    required: true
+  interpretations:
+    - id: commencement-window
+      status: open
+      question: Does the stated window constrain commencement rather than terminate the supplement?
+      texts:
+        - corpus_citation_path: us-dc/statute/4/4-261.04
+          excerpt: Beginning on or after January 1, 2015, but beginning no later than October 1, 2015
+      reading: The implementation must begin within the inclusive stated window. Benefits operate from actual implementation onward; October 1 is a commencement deadline rather than a sunset.
+      alternatives:
+        - id: payment-window
+          reading: The supplement operates only during the stated calendar window.
+          effect: Payments after October 1, 2015 would be excluded.
+      basis: Both date clauses expressly qualify beginning. The source supplies no termination date or actual implementation date.
+      affects:
+        - locally_funded_benefit
+inputs:
+  - name: implementation_began_within_statutory_window
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: benefit_month_is_on_or_after_implementation
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: participates_in_food_stamp_program
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: federally_funded_household_benefit
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: federal_benefit_threshold
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: D.C. Code § 4-261.04
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-dc/statute/4/4-261.04
+              excerpt: federally funded household benefit is less than $30 per month
+    versions:
+      - effective_from: '2015-01-01'
+        formula: |-
+          30
+  - name: total_benefit_target
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: D.C. Code § 4-261.04
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-dc/statute/4/4-261.04
+              excerpt: bring the household’s total benefit to $30 per month
+    versions:
+      - effective_from: '2015-01-01'
+        formula: |-
+          30
+  - name: locally_funded_benefit
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: D.C. Code § 4-261.04
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: effective_period
+            source:
+              corpus_citation_path: us-dc/statute/4/4-261.04
+              excerpt: Beginning on or after January 1, 2015, but beginning no later than October 1, 2015
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-dc/statute/4/4-261.04
+              excerpt: a family participating in the food stamp program whose federally funded household benefit is less than $30 per month
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-dc/statute/4/4-261.04
+              excerpt: shall receive locally funded benefits to bring the household’s total benefit to $30 per month
+    versions:
+      - effective_from: '2015-01-01'
+        formula: |-
+          if implementation_began_within_statutory_window and benefit_month_is_on_or_after_implementation and participates_in_food_stamp_program and federally_funded_household_benefit < federal_benefit_threshold:
+            max(0, total_benefit_target - federally_funded_household_benefit)
+          else: 0
