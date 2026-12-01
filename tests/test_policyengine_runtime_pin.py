@@ -39,7 +39,9 @@ def pin_problems(raw: bytes) -> list[str]:
     table = payload["policyengine_runtime"]
     problems = []
     if set(table) != {"schema", "git_commit"}:
-        problems.append("[policyengine_runtime] must hold exactly git_commit and schema")
+        problems.append(
+            "[policyengine_runtime] must hold exactly git_commit and schema"
+        )
     if table.get("schema") != SCHEMA:
         problems.append(f"schema must be {SCHEMA!r}")
     commit = table.get("git_commit")
