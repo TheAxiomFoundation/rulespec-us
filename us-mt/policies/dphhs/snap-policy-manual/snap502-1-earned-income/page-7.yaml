@@ -1,0 +1,116 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+    source_sha256: 63a21e9f21bcca1ed4bcce37ddbcbb77cdf310ed38d652342b1e6cb06647753b
+  summary: |-
+    OJT payments received by participants over the age of 19 years old through WIA are countable earned income. EXCEPTION: OJT payments to an enrolled American Indian, veteran, Migrant/seasonal farm worker, and to dependents under age 19 years old are excluded. Effective Date: May 19, 2022
+inputs:
+  - name: receives_wia_ojt_payments
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: age
+    entity: Person
+    dtype: Decimal
+    period: Month
+  - name: enrolled_american_indian
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: veteran
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: migrant_or_seasonal_farm_worker
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: dependent
+    entity: Person
+    dtype: Boolean
+    period: Month
+rules:
+  - name: countable_ojt_age_threshold
+    kind: parameter
+    dtype: Integer
+    source: Montana SNAP Policy Manual 502-1, page 7, countable OJT payments.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+              excerpt: over the age of 19 years old
+    versions:
+      - effective_from: '2022-05-19'
+        formula: |-
+          19
+  - name: dependent_ojt_exclusion_age_limit
+    kind: parameter
+    dtype: Integer
+    source: Montana SNAP Policy Manual 502-1, page 7, dependent exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+              excerpt: dependents under age 19 years old
+    versions:
+      - effective_from: '2022-05-19'
+        formula: |-
+          19
+  - name: wia_ojt_payments_excluded
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Montana SNAP Policy Manual 502-1, page 7, EXCEPTION.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+              excerpt: "OJT payments to an enrolled American Indian, veteran, Migrant/seasonal farm worker, and to dependents under age 19 years old are excluded."
+    versions:
+      - effective_from: '2022-05-19'
+        formula: |-
+          receives_wia_ojt_payments
+          and (
+            enrolled_american_indian
+            or veteran
+            or migrant_or_seasonal_farm_worker
+            or (dependent and age < dependent_ojt_exclusion_age_limit)
+          )
+  - name: wia_ojt_payments_countable_as_earned_income
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Montana SNAP Policy Manual 502-1, page 7, inclusion and EXCEPTION.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+              excerpt: OJT payments received by participants over the age of 19 years old through WIA are countable earned income.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap502-1-earned-income/page-7
+              excerpt: "OJT payments to an enrolled American Indian, veteran, Migrant/seasonal farm worker, and to dependents under age 19 years old are excluded."
+    versions:
+      - effective_from: '2022-05-19'
+        formula: |-
+          receives_wia_ojt_payments
+          and age > countable_ojt_age_threshold
+          and not wia_ojt_payments_excluded
