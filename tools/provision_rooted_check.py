@@ -24,9 +24,14 @@ Base revision (``check_against_base``, run by the repository test): the
 candidate baseline may not allow more than the baseline of the protected base
 revision, and a path that the base baseline lists may leave the candidate
 baseline only when the file is gone or holds zero executable rules. The paths
-that the base baseline lists (and their rename destinations) are always
-measured, so deleting a baseline entry together with the composition marker
-does not let a file escape. ``resolve_base`` finds the immutable base commit:
+that the base baseline lists are always measured, so deleting a baseline entry
+together with the composition marker does not let a file escape. A move is
+not traced by Git rename detection: a changed module without a provision home
+that holds a rule named like one of a vanished base-listed composition
+continues it (charged to its allowance), and an added module with executable
+rules must carry ``module.source_verification.corpus_citation_path``.
+YAML is read with the engine's scalar typing (serde_yaml, YAML 1.2 core), so
+``formula: on`` is the text ``on``. ``resolve_base`` finds the base commit:
 
 * in GitHub Actions (``GITHUB_ACTIONS=true``), from the event payload:
   ``pull_request.base.sha``, ``merge_group.base_sha``, or ``before`` for a
@@ -64,10 +69,6 @@ from typing import NamedTuple
 
 import yaml
 
-try:  # the C loader is about seven times faster on this tree
-    _Loader = yaml.CSafeLoader
-except AttributeError:  # pragma: no cover - PyYAML built without libyaml
-    _Loader = yaml.SafeLoader
 
 BASELINE_NAME = ".axiom/provision-rooted-baseline.json"
 CHECK_NAME = "tools/provision_rooted_check.py"
@@ -94,6 +95,88 @@ class BaseUnavailable(RuntimeError):
     """The base revision is required but cannot be read: fail closed."""
 
 
+_Base = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # the C parser is ~7x faster
+
+_INT_DIGITS = {16: re.compile(r"[0-9a-fA-F]+"), 8: re.compile(r"[0-7]+"), 2: re.compile(r"[01]+")}
+_DECIMAL = re.compile(r"[0-9]+")
+_RUST_FLOAT = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_I64 = (-(2**63), 2**63 - 1)
+
+
+def _digits_but_not_number(scalar: str) -> bool:
+    scalar = scalar[1:] if scalar[:1] in ("-", "+") else scalar
+    return len(scalar) > 1 and scalar.startswith("0") and scalar[1:].isdigit() and scalar.isascii()
+
+
+def _serde_int(scalar: str) -> int | None:
+    """serde_yaml 0.9.34 ``visit_int``: u64, then i64, radix prefixes, no ``_``."""
+    negative = scalar.startswith("-")
+    body = scalar[1:] if scalar[:1] in ("-", "+") else scalar
+    if body[:1] in ("-", "+"):
+        return None
+    for prefix, radix in (("0x", 16), ("0o", 8), ("0b", 2)):
+        if body.startswith(prefix):
+            rest = body[2:]
+            if not _INT_DIGITS[radix].fullmatch(rest):
+                return None
+            value = -int(rest, radix) if negative else int(rest, radix)
+            break
+    else:
+        if _digits_but_not_number(scalar) or not _DECIMAL.fullmatch(body):
+            return None
+        value = -int(body) if negative else int(body)
+    return value if (_I64[0] <= value <= 2**64 - 1) else None
+
+
+def serde_plain_scalar(scalar: str) -> object:
+    """What serde_yaml 0.9.34 ``visit_untagged_scalar`` makes of a plain scalar.
+
+    YAML 1.2 core: only ``true``/``false`` (three spellings) are booleans, so
+    ``on``/``yes``/``y`` stay strings; ``~``/``null``/empty are null.
+    """
+    if scalar in ("", "~", "null", "Null", "NULL"):
+        return None
+    if scalar in ("true", "True", "TRUE"):
+        return True
+    if scalar in ("false", "False", "FALSE"):
+        return False
+    integer = _serde_int(scalar)
+    if integer is not None:
+        return integer
+    if not _digits_but_not_number(scalar):
+        unpositive = scalar[1:] if scalar.startswith("+") else scalar
+        if unpositive in (".inf", ".Inf", ".INF"):
+            return math.inf
+        if scalar in ("-.inf", "-.Inf", "-.INF"):
+            return -math.inf
+        if scalar in (".nan", ".NaN", ".NAN"):
+            return math.nan
+        if not unpositive.startswith(("+",)) and _RUST_FLOAT.fullmatch(unpositive):
+            value = float(unpositive)
+            if math.isfinite(value):
+                return value
+    return scalar
+
+
+class _Loader(_Base):
+    """Types scalars the way the engine's serde_yaml does, not as PyYAML 1.1.
+
+    No implicit resolvers: every untagged scalar is a string, and a plain one
+    is then typed by ``serde_plain_scalar``. PyYAML would read ``on`` as True
+    and ``2026-01-01`` as a date; the engine reads them as text.
+    """
+
+    yaml_implicit_resolvers: dict = {}
+
+    def construct_yaml_str(self, node):  # noqa: D401 - PyYAML hook
+        value = self.construct_scalar(node)
+        # a plain scalar has no style: None (Python parser) or "" (libyaml)
+        return serde_plain_scalar(value) if not node.style else value
+
+
+_Loader.add_constructor("tag:yaml.org,2002:str", _Loader.construct_yaml_str)
+
+
 def _load(text: str, label: str) -> object:
     try:
         return yaml.load(text, Loader=_Loader)
@@ -106,67 +189,132 @@ def is_composition(document: object) -> bool:
     return isinstance(module, dict) and module.get("kind") == "composition"
 
 
-# The engine (axiom-rules-engine src/formula.rs `is_literal_expr`) keeps a
-# no-entity rule as a scalar parameter only when every version's formula is one
-# literal token: an integer, a decimal, true/false, or a quoted string. A sign
-# (`-5`) is a unary operation, and there is no date literal (`2026-01-01` is
-# subtraction), so both are computed. This pattern accepts a subset of the
-# engine's literals: anything else is counted as executable.
-_LITERAL_FORMULA = re.compile(
-    r"[0-9][0-9_]*(\.[0-9][0-9_]*)?|true|false|True|False|\"[^\"\\\n]*\"|'[^'\\\n]*'"
-)
-_VERSION_KEYS = frozenset({"effective_from", "effective_to", "from", "to", "formula", "values"})
+# Constant classification follows axiom-rules-engine 89571cc:
+# * src/formula.rs:1190-1196 - a rule with an entity is a derived output; a
+#   no-entity rule whose every version formula `is_literal_expr` (:1331: an
+#   int, decimal, bool or string literal) is a scalar parameter; any other
+#   no-entity rule is a derived output on a synthetic entity.
+# * src/rulespec.rs:2476 - a parameter with any non-empty `values` table is a
+#   table parameter (a constant stub; its formulas are not lowered).
+# * src/rulespec.rs:2411 - versions, else the rule-level formula, are the body.
+# * src/rulespec.rs:4101 - `formula`/`entity` read null as absent and a bool or
+#   number as its text (number text by serde_yaml's itoa/ryu Display).
+_ASCII_SPACE = " \t\n\x0c\r"  # Rust `u8::is_ascii_whitespace`
+_KEYWORD_LITERALS = frozenset({"true", "True", "false", "False"})
+_ESCAPES = frozenset("\\\"'nrt")
 
 
-def _is_literal_formula(value: object) -> bool:
+def formula_is_literal(text: str) -> bool:
+    """Whether the engine parses ``text`` to a literal (formula.rs lexer :176-375).
+
+    Parentheses around one literal token are allowed (parse_primary :1072),
+    as are comments (:189) and triple-quoted blocks (:178). A sign is a unary
+    operation (:971) and a ``YYYY-MM-DD`` token is a date (:207); neither is a
+    literal.
+    """
+    tokens: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            i = n if end < 0 else end + 3
+            continue
+        c = text[i]
+        if c == "#":
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if c in _ASCII_SPACE:
+            i += 1
+            continue
+        if c.isascii() and c.isdigit():
+            date = text[i:i + 10]
+            if len(date) == 10 and date[4] == "-" and date[7] == "-" and all(
+                ch.isascii() and ch.isdigit() for k, ch in enumerate(date) if k not in (4, 7)
+            ):
+                return False
+            j = i
+            while j < n and (text[j] == "_" or (text[j].isascii() and text[j].isdigit())):
+                j += 1
+            is_float = j + 1 < n and text[j] == "." and text[j + 1].isascii() and text[j + 1].isdigit()
+            if is_float:
+                j += 1
+                while j < n and (text[j] == "_" or (text[j].isascii() and text[j].isdigit())):
+                    j += 1
+            elif int(text[i:j].replace("_", "")) > _I64[1]:
+                return False  # i64 overflow: a parse error, not a literal
+            tokens.append("literal")
+            i = j
+            continue
+        if c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return False  # unterminated
+            tokens.append("literal")
+            i = j + 1
+            continue
+        if (c.isascii() and c.isalpha()) or c == "_":
+            j = i
+            while j < n and (text[j] == "_" or (text[j].isascii() and text[j].isalnum())):
+                j += 1
+            if (j < n and text[j] == "/") or text[i:j] not in _KEYWORD_LITERALS:
+                return False  # a variable, path or keyword
+            tokens.append("literal")
+            i = j
+            continue
+        if c in "()":
+            tokens.append(c)
+            i += 1
+            continue
+        return False
+    depth = 0
+    while depth < len(tokens) and tokens[depth] == "(":
+        depth += 1
+    return tokens == ["("] * depth + ["literal"] + [")"] * depth
+
+
+def _is_literal_value(value: object) -> bool:
+    """A version formula as the engine reads it (rulespec.rs:4101)."""
+    if value is None:
+        return False  # no formula: the engine refuses the rule (MissingFormula)
     if isinstance(value, bool):
-        return True
+        return True  # "true"/"false"
     if isinstance(value, int):
-        return value >= 0
+        return 0 <= value <= _I64[1]  # itoa text; "-5" is a negation
     if isinstance(value, float):
-        return math.isfinite(value) and value >= 0
-    return isinstance(value, str) and _LITERAL_FORMULA.fullmatch(value.strip()) is not None
+        # ryu text: decimal notation for 1e-5 <= v < 1e16 and +0.0; otherwise
+        # "1e16"/"1e-7"/".inf"/".nan" or a sign, none of them one literal.
+        return (value == 0 and math.copysign(1, value) > 0) or 1e-5 <= value < 1e16
+    return isinstance(value, str) and formula_is_literal(value)
 
 
 def _is_literal_table(values: object) -> bool:
-    """A table version: integer index -> scalar literal, nothing nested."""
-    return isinstance(values, dict) and bool(values) and all(
-        isinstance(key, (int, str)) and not isinstance(key, bool)
+    """A table: integer index -> scalar (rulespec.rs:4147 rejects anything else)."""
+    return isinstance(values, dict) and all(
+        isinstance(key, int) and not isinstance(key, bool)
         and isinstance(value, (int, float, str, bool))
-        and not (isinstance(value, float) and not math.isfinite(value))
         for key, value in values.items()
     )
 
 
-def _is_constant_version(version: object) -> bool:
-    if not isinstance(version, dict) or not set(version) <= _VERSION_KEYS:
-        return False
-    if "formula" not in version and "values" not in version:
-        return False
-    if "formula" in version and not _is_literal_formula(version["formula"]):
-        return False
-    return "values" not in version or _is_literal_table(version["values"])
-
-
 def is_constant_parameter(rule: dict) -> bool:
-    """A ``kind: parameter`` rule that the engine keeps as a constant.
-
-    Positive and conservative: no ``entity`` key, and every body (each version,
-    and a rule-level ``formula``/``values``) is a scalar literal formula or a
-    table of scalar literals, with no keys this check does not know. A
-    parameter with no body at all executes nothing. Anything else lowers to a
-    derived output and counts.
-    """
-    if "entity" in rule:
+    """A ``kind: parameter`` rule that the engine keeps as a constant."""
+    versions = rule.get("versions")
+    if versions is None:
+        versions = []
+    if not isinstance(versions, list) or not all(isinstance(v, dict) for v in versions):
         return False
-    if "formula" in rule or "values" in rule:
-        if not _is_constant_version({k: rule[k] for k in ("formula", "values") if k in rule}):
-            return False
-    versions = rule.get("versions", [])
-    if not isinstance(versions, list):
+    tables = [v["values"] for v in versions if v.get("values")]
+    if tables:
+        return all(_is_literal_table(table) for table in tables)
+    if rule.get("entity") is not None:
         return False
-    return all(_is_constant_version(version) for version in versions)
-
+    if not versions and ("formula" in rule or "effective_from" in rule):
+        versions = [{"formula": rule.get("formula")}]
+    # A parameter with no body executes nothing (the engine refuses it).
+    return all(_is_literal_value(version.get("formula")) for version in versions)
 
 def is_executable_rule(rule: object) -> bool:
     if not isinstance(rule, dict):
@@ -328,7 +476,12 @@ def mismatches(baseline: dict, current: dict) -> list[str]:
     return problems
 
 
-def compare_with_base(base: dict, baseline: dict, current: dict | None = None) -> list[str]:
+def compare_with_base(
+    base: dict,
+    baseline: dict,
+    current: dict | None = None,
+    continuations: Mapping[str, str] | None = None,
+) -> list[str]:
     """Problems of the candidate baseline against the base revision's baseline.
 
     The candidate may not add a path or raise a count. A path that the base
@@ -339,7 +492,12 @@ def compare_with_base(base: dict, baseline: dict, current: dict | None = None) -
     for section, label in SECTIONS:
         allowed = base.get(section, {})
         candidate = baseline.get(section, {})
+        charged: dict[str, int] = {}
         for path, count in sorted(candidate.items()):
+            old = (continuations or {}).get(path) if section == "composition_derived_rules" else None
+            if old is not None and old in allowed:
+                charged[old] = charged.get(old, 0) + count
+                continue
             if path not in allowed:
                 problems.append(
                     f"{path}: the baseline adds this file ({count} {label}); "
@@ -349,6 +507,13 @@ def compare_with_base(base: dict, baseline: dict, current: dict | None = None) -
                 problems.append(
                     f"{path}: the baseline allows {count} {label}; "
                     f"the baseline of the base revision allows {allowed[path]}."
+                )
+        for old, count in sorted(charged.items()):
+            total = count + candidate.get(old, 0)
+            if total > allowed[old]:
+                problems.append(
+                    f"{old}: its continuation(s) hold {total} {label}; "
+                    f"the baseline of the base revision allows {allowed[old]}."
                 )
         if current is None:
             continue
@@ -460,34 +625,116 @@ def read_base_baseline(sha: str, git: GitRunner) -> dict[str, dict[str, int]] | 
     return None
 
 
-def renamed_paths(sha: str, git: GitRunner, head: str = "HEAD") -> dict[str, str]:
-    """Old path -> new path for the files renamed between the base and ``head``."""
-    code, out = git(["diff", "--no-ext-diff", "--no-color", "-M", "-z", "--name-status",
-                     "--diff-filter=R", sha, head])
+def provision_home(document: object) -> str | None:
+    """``module.source_verification.corpus_citation_path``: the one provision a
+    module encodes. Composition modules cite several sources
+    (``corpus_citation_paths``) instead, so this is the positive test for a
+    provision module."""
+    module = document.get("module") if isinstance(document, dict) else None
+    verification = module.get("source_verification") if isinstance(module, dict) else None
+    path = verification.get("corpus_citation_path") if isinstance(verification, dict) else None
+    return path if isinstance(path, str) and path.strip() else None
+
+
+def is_module_path(path: str) -> bool:
+    """A path that ``measure`` reads for composition modules."""
+    return (
+        path.startswith("us") and "/" in path and path.endswith(".yaml")
+        and not path.endswith(".test.yaml") and "/.axiom/" not in f"/{path}"
+    )
+
+
+class Vanished(NamedTuple):
+    names: frozenset[str]  # executable rule names at the base revision
+    home: str | None
+
+
+class BaseState(NamedTuple):
+    baseline: dict
+    added: frozenset[str]    # module paths not in the base tree
+    changed: frozenset[str]  # module paths added or modified since the base
+    vanished: Mapping[str, Vanished]  # base-listed compositions gone from the tree
+
+
+def load_base_state(sha: str, git: GitRunner, root: Path, head: str = "HEAD") -> BaseState | None:
+    """What the base revision protects; ``None`` only for a verified bootstrap.
+
+    Rename detection is not used: a move is a deletion plus an addition.
+    """
+    base = read_base_baseline(sha, git)
+    if base is None:
+        return None
+    code, out = git(["diff", "--no-ext-diff", "--no-color", "--no-renames", "-z",
+                     "--name-status", sha, head])
     if code:
         raise BaseUnavailable(f"git diff {sha} {head} failed")
     fields = out.split("\0")
-    renames = {}
-    for index in range(0, len(fields) - 2, 3):
-        if fields[index].startswith("R"):
-            renames[fields[index + 1]] = fields[index + 2]
-    return renames
+    added, changed = set(), set()
+    for index in range(0, len(fields) - 1, 2):
+        status, path = fields[index], fields[index + 1]
+        if not is_module_path(path):
+            continue
+        if status == "A":
+            added.add(path)
+        if status in ("A", "M", "T"):
+            changed.add(path)
+    vanished = {}
+    for path in sorted(listed_compositions(base)):
+        if (root / path).exists():
+            continue
+        code, text = git(["show", f"{sha}:{path}"])
+        if code:
+            raise BaseUnavailable(f"{sha}:{path} is listed by the base baseline but cannot be read")
+        try:
+            document = _load(text, "module")
+        except UnreadableFile as error:
+            raise BaseUnavailable(f"{sha}:{path}: {error}") from None
+        vanished[path] = Vanished(frozenset(executable_rule_names(document)), provision_home(document))
+    return BaseState(base, frozenset(added), frozenset(changed), vanished)
 
 
-def check_against_base(
-    root: Path, baseline: dict, base: dict, renames: Mapping[str, str] = {}
-) -> list[str]:
+def check_against_base(root: Path, baseline: dict, state: BaseState) -> list[str]:
     """Equality with the candidate baseline and the bound of the base baseline.
 
-    Paths that either baseline lists, and the rename destinations of the paths
-    that the base lists, are always measured.
+    * Paths that either baseline lists are always measured.
+    * A changed module that holds an executable rule named like one of a
+      vanished base-listed composition, and has no provision home of its own
+      (or the vanished file's home), continues that composition: it is
+      measured always and charged to the vanished file's allowance.
+    * An added module that holds executable rules needs a provision home.
     """
-    base_listed = listed_compositions(base)
-    listed = listed_compositions(baseline, base) | {
-        renames[path] for path in base_listed if path in renames
-    }
-    current = measure(root, frozenset(listed))
-    return mismatches(baseline, current) + compare_with_base(base, baseline, current)
+    base = state.baseline
+    listed = set(listed_compositions(baseline, base))
+    continuations: dict[str, str] = {}
+    homeless: list[str] = []
+    for path in sorted(state.changed):
+        file = root / path
+        if not file.is_file():
+            continue
+        try:
+            document = _load(file.read_text(encoding="utf-8", errors="replace"), "module")
+        except UnreadableFile as error:
+            raise UnreadableFile(f"{path}: {error}") from None
+        names = set(executable_rule_names(document))
+        if not names:
+            continue
+        home = provision_home(document)
+        for old, vanished in sorted(state.vanished.items()):
+            if names & vanished.names and (home is None or home == vanished.home):
+                continuations[path] = old
+                break
+        if path in state.added and home is None:
+            homeless.append(
+                f"{path}: a new module with {len(names)} executable rule(s) and no "
+                "module.source_verification.corpus_citation_path; put each rule in the "
+                "module of the provision that states it."
+            )
+    current = measure(root, frozenset(listed | set(continuations)))
+    return (
+        mismatches(baseline, current)
+        + compare_with_base(base, baseline, current, continuations)
+        + homeless
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
