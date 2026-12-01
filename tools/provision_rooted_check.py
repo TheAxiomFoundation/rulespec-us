@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-BASELINE_NAME = "provision-rooted-baseline.json"
+BASELINE_NAME = "tools/provision-rooted-baseline.json"
 
 _COMPOSITION_KIND = re.compile(r"^\s{2,}kind:\s*composition\s*$", re.MULTILINE)
 _RULES_KEY = re.compile(r"^rules:[ \t]*$", re.MULTILINE)
@@ -143,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     totals = {section: sum(values.values()) for section, values in current.items()}
     baseline_path = args.root / BASELINE_NAME
     if args.write:
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {BASELINE_NAME}: {totals}")
         return 0
