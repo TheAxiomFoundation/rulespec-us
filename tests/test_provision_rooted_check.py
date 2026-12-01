@@ -567,3 +567,25 @@ def test_a_missing_base_blob_fails_closed():
 
     with pytest.raises(check.Unreadable):
         check.read_base(git, "a" * 40, ["us/policies/a.yaml"])
+
+
+@pytest.mark.parametrize(
+    "path", ["programs/us/review-demo/fy-\n2026.yaml", "us-zz/policies/glue\n.yaml", "us-zz/policies/a\tb.yaml"],
+)
+def test_a_control_character_in_a_changed_name_is_refused(repo, path):
+    """The reviewer's case: a newline hides a program from a line-based check."""
+    repo.write(path, _program(1) if path.startswith("programs/") else GLUE)
+    assert repo.problems() == [f"{path!r}: a control character in a file name under a checked root is not allowed."]
+    repo.commit("add")
+    assert repo.problems()
+
+
+def test_a_batch_gives_each_file_its_own_base(repo):
+    """Different blob sizes and classes; the forbidden increase is in a later file."""
+    a, b = "us-zz/policies/a.yaml", "us-zz/policies/b.yaml"
+    repo.write(a, _module(kind="composition", rules=3))
+    repo.write(b, _module(plural=True, rules=1))
+    repo.base = repo.commit("a and b")
+    repo.write(a, _module(kind="composition", rules=3) + "# edited\n")
+    repo.write(b, _module(plural=True, rules=2))
+    assert [p.split(":")[0] for p in repo.problems()] == [b]

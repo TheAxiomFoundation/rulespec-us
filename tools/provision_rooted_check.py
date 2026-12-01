@@ -66,6 +66,8 @@ import yaml
 
 MODULE_PATH = re.compile(r"[a-z]{2}(?:-[a-z0-9]+)*/(?:legislation|policies|regulations|statutes)/.+\.yaml")
 PROGRAM_PATH = re.compile(r"programs/.+\.yaml")
+CHECKED_ROOT = re.compile(r"us[^/]*/|programs/")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")  # refused in names: read_base is line-delimited
 ZERO_SHA = "0" * 40
 MERGE_TAG = "tag:yaml.org,2002:merge"
 GitRunner = Callable[..., "tuple[int, bytes | str]"]  # (args, input=None)
@@ -194,7 +196,9 @@ def check(root: Path, base: str, git: GitRunner) -> list[str]:
     changed = _git(git, ["diff", "--no-renames", "--name-only", "-z", base, "--"]).split("\0")
     changed += _git(git, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
     problems, positive = [], []
-    for path in sorted({path for path in changed if path and is_checked(path)}):
+    for path in sorted({path for path in changed if path and CONTROL.search(path) and CHECKED_ROOT.match(path)}):
+        problems.append(f"{path!r}: a control character in a file name under a checked root is not allowed.")
+    for path in sorted({path for path in changed if path and not CONTROL.search(path) and is_checked(path)}):
         file = root / path
         if not file.is_file():
             continue  # deleted: it cannot add a rule
