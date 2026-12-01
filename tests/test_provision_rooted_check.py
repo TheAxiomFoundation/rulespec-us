@@ -95,15 +95,39 @@ def test_a_whitespace_or_non_string_citation_is_no_home(home):
     assert check.counts("us/policies/m.yaml", _module(home=home)).homeless
 
 
-def test_a_merge_key_does_not_give_a_home():
-    """The engine's serde_yaml reads `<<` as an unknown field, not a merge."""
-    text = (
-        "format: rulespec/v1\n"
-        "module:\n  <<: {source_verification: {corpus_citation_path: us/statute/42/602}}\n"
-        "rules:\n- name: program_maximum\n  kind: parameter\n  dtype: Int\n"
-        "  versions: [{effective_from: '2026-01-01', formula: 1}]\n"
-    )
+MERGE_HOME = "  {key}: {{source_verification: {{corpus_citation_path: us/statute/42/602}}}}\n"
+RULE = "rules:\n- name: program_maximum\n  kind: parameter\n"
+
+
+@pytest.mark.parametrize("key", ["<<", "!!merge '<<'", "!<tag:yaml.org,2002:merge> '<<'", "!!merge <<"])
+def test_a_merge_key_in_a_module_is_refused(key):
+    """The engine reads `<<` as an unknown field; PyYAML would merge it into a home."""
+    with pytest.raises(check.MergeKey):
+        check.counts("us/policies/m.yaml", "module:\n" + MERGE_HOME.format(key=key) + RULE)
+
+
+def test_a_merge_key_in_a_program_is_refused():
+    """The composer's yaml.safe_load expands it into transformations."""
+    text = ("program: us/demo\noutputs: [added]\n<<:\n  transformations:\n"
+            "    - {pattern: sum_terms, name: added, terms: []}\n")
+    with pytest.raises(check.MergeKey):
+        check.counts("programs/us/demo.yaml", text)
+
+
+def test_a_quoted_double_angle_key_is_a_plain_key_and_no_home():
+    text = "module:\n" + MERGE_HOME.format(key="'<<'") + RULE
     assert check.counts("us/policies/m.yaml", text) == check.Counts(homeless=True, rules=1)
+
+
+@pytest.mark.parametrize(
+    "kind", ["derived", "'derived_relation'", "derived_relation", "parameter", "data_relation",
+             "source_relation", "anything", None],
+)
+def test_every_rule_kind_counts_and_a_new_homeless_file_with_one_fails(kind):
+    rule = "- name: r\n" + (f"  kind: {kind}\n" if kind else "")
+    head = check.counts("us/policies/m.yaml", "module: {summary: x}\nrules:\n" + rule)
+    assert head == check.Counts(homeless=True, rules=1)
+    assert check.problems_for("us/policies/m.yaml", check.Counts(), head, new=True)
 
 
 @pytest.mark.parametrize(
@@ -187,7 +211,7 @@ class _Repo:
     def commit(self, message: str) -> str:
         self.run("add", "-A")
         self.run("commit", "-qm", message, "--allow-empty")
-        return self.git(["rev-parse", "HEAD"])[1].strip()
+        return check._text(self.git(["rev-parse", "HEAD"])[1]).strip()
 
     def write(self, path: str, text: str) -> None:
         (self.root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +243,67 @@ def test_a_modified_file_may_fall_and_may_not_rise(repo, path):
 
 def test_a_raised_transformation_count_fails(repo):
     repo.write(PROGRAM, _program(3))
-    assert repo.problems() == [f"{PROGRAM}: 3 transformation(s); the base has 2. A count may fall; it may not rise."]
+    assert repo.problems() == [f"{PROGRAM}: 3 transformation(s) and auto-gated output(s); the base has 2. "
+                               "A count may fall; it may not rise."]
+
+
+def test_auto_gate_outputs_count_as_emitted_rules(repo):
+    """The reviewer's us-ut TANF case: auto-gating adds one uncited wrapper rule."""
+    repo.write(PROGRAM, _program(2) + "auto_gate_outputs: [t0]\n")
+    assert check.counts(PROGRAM, (repo.root / PROGRAM).read_text()).transformations == 3
+    assert repo.problems()
+    repo.write(PROGRAM, _program(1) + "auto_gate_outputs: [t0]\n")
+    assert repo.problems() == []
+
+
+def test_a_merge_key_in_a_changed_file_is_a_problem(repo):
+    repo.write(NEW, "module:\n" + MERGE_HOME.format(key="!!merge '<<'") + RULE)
+    repo.write(PROGRAM, _program(1) + "<<: {transformations: [{name: x}]}\n")
+    assert repo.problems() == [
+        f"{PROGRAM}: merge keys are not allowed in module or program files; write the mapping out.",
+        f"{NEW}: merge keys are not allowed in module or program files; write the mapping out.",
+    ]
+
+
+def test_a_deletion_or_an_empty_file_needs_no_base_contents(repo):
+    broken = "us-zz/policies/broken.yaml"
+    repo.write(broken, "rules: [\n")
+    repo.base = repo.commit("a broken base file")
+    (repo.root / broken).unlink()
+    assert repo.problems() == []
+    repo.write(broken, "rules: []\n")
+    assert repo.problems() == []
+    repo.write(broken, _module(plural=True, rules=1))
+    with pytest.raises(check.Unreadable):          # a positive count needs the base
+        repo.problems()
+
+
+def test_twelve_thousand_long_paths_stay_within_the_argument_limit(tmp_path):
+    paths = [f"us-zz/policies/{'x' * 170}/r{i}.yaml" for i in range(12000)]
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    text = _module(plural=True, rules=1)
+    for path in paths:
+        (tmp_path / path).write_text(text)
+    calls = []
+
+    def git(args, input=None):
+        calls.append((list(args), input))
+        if args[0] == "diff":
+            return 0, "\0".join(paths).encode()
+        if args[0] == "ls-files":
+            return 0, b""
+        if args[0] == "ls-tree":
+            return 0, "\0".join(paths).encode()
+        if args[0] == "cat-file":
+            body = text.encode()
+            return 0, b"".join(b"%s blob %d\n%s\n" % (b"0" * 40, len(body), body)
+                               for _ in input.splitlines())
+        return 1, b""
+
+    assert check.check(tmp_path, "a" * 40, git) == []
+    assert max(len("".join(args)) for args, _ in calls) < 1000
+    assert [args[0] for args, _ in calls] == ["diff", "ls-files", "ls-tree", "cat-file"]
 
 
 @pytest.mark.parametrize("text", [GLUE, PIPELINE, _module()])
@@ -340,8 +424,8 @@ def test_main_exit_codes(repo, capsys):
 def test_report_totals_every_addressable_file(repo):
     repo.write("us-zz/policies/.axiom/glue.yaml", GLUE)
     assert check.report(repo.root) == {
-        "totals": {"composition_rules": 4, "homeless_module_rules": 2, "program_transformations": 2},
-        "files": {"composition_rules": 2, "homeless_module_rules": 1, "program_transformations": 1},
+        "totals": {"composition_rules": 4, "homeless_module_rules": 2, "program_emitted_rules": 2},
+        "files": {"composition_rules": 2, "homeless_module_rules": 1, "program_emitted_rules": 1},
     }
 
 
@@ -470,3 +554,16 @@ def test_the_repository_holds_no_more_unhomed_rules_than_its_base():
     if resolution.sha is None:
         pytest.skip(resolution.reason)
     assert check.check(ROOT, resolution.sha, git) == []
+
+
+def test_auto_gate_outputs_must_be_a_list():
+    with pytest.raises(check.Unreadable):
+        check.counts("programs/p.yaml", "auto_gate_outputs: t0\n")
+
+
+def test_a_missing_base_blob_fails_closed():
+    def git(args, input=None):
+        return 0, b"%s:us/policies/a.yaml missing\n" % (b"a" * 40)
+
+    with pytest.raises(check.Unreadable):
+        check.read_base(git, "a" * 40, ["us/policies/a.yaml"])
