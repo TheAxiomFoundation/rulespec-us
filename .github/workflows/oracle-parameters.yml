@@ -39,9 +39,11 @@ on:
 permissions:
   contents: read
 
+# A pull request keeps only its newest run. Every push to main (each landing)
+# and every scheduled run is kept: each has its own group.
 concurrency:
-  group: oracle-parameters-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: oracle-parameters-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   compare:
@@ -75,8 +77,13 @@ jobs:
               if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then base="$PUSH_BEFORE"; else base=""; fi ;;
             *) base=""; head="$(git rev-parse HEAD)" ;;
           esac
-          # Code pins come from the base revision when it has them (the pull
-          # request cannot choose the code that judges it), else from the head.
+          # Code pins come from the base revision when it has them, else from
+          # the head. This does not stop a pull request from choosing the code
+          # that judges it: on pull_request the workflow file itself comes from
+          # the pull request. Harmless while the job only reports; before
+          # refuse mode the job must move to a workflow a pull request cannot
+          # edit (the reusable validation workflow). A pull request that bumps
+          # .axiom/policyengine-runtime.toml is compared at the base's pin.
           pins_rev="${base:-$head}"
           if ! git cat-file -e "$pins_rev:.axiom/oracle-findings.toml" 2>/dev/null; then
             pins_rev="$head"
