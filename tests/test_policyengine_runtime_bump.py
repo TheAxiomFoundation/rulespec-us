@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -125,12 +126,21 @@ def test_rendered_pin_has_the_admitted_shape_and_round_trips():
 
 
 def test_committed_pin_is_what_the_tool_renders():
-    commit = bump.read_pin(PIN.read_text())
-    assert PIN.read_text() == bump.render_pin(
+    # The weekly bump commits only the pin file, so read the version pair from
+    # the pin's own comment instead of naming a release here.
+    text = PIN.read_text()
+    commit = bump.read_pin(text)
+    named = re.search(
+        r"version\s+is\s+(\d+\.\d+\.\d+)\s+\(uv\.lock:\s+policyengine-core\s+"
+        r"(\d+\.\d+\.\d+)\)",
+        text.replace("#", " "),
+    )
+    assert named, text
+    assert text == bump.render_pin(
         {
             "git_commit": commit,
-            "policyengine_us": "2.94.7",
-            "policyengine_core": "3.34.2",
+            "policyengine_us": named.group(1),
+            "policyengine_core": named.group(2),
         }
     )
 
