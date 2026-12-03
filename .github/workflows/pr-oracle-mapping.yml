@@ -1,0 +1,111 @@
+name: PR oracle mapping
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - us-vt/policies/dcf/3squaresvt/3100-tables/block-21.yaml
+      - us-vt/policies/dcf/3squaresvt/3100-tables/block-21.test.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-oracle-mapping-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  oracle-mapper:
+    # The model credential is available only for trusted same-repository PRs.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RULESPEC_BASE: ${{ github.event.pull_request.base.sha }}
+      RULESPEC_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_ACTION: ${{ github.event.action }}
+      ENGINE_SHA: 89571cc2a938707fd60a5489b951135345697296
+    steps:
+      - name: Check out the exact RuleSpec PR head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: rulespec-us
+          persist-credentials: false
+
+      - name: Check out reviewed mappings
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-mappings
+          ref: 4d7bb4bb11f0d649be1a37db1383754456a536c8
+          path: axiom-mappings
+          persist-credentials: false
+
+      - name: Check out the live comparison harness
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-oracles
+          ref: 11059fcfab602fb0e6c19a3f34a63f072563b86f
+          path: axiom-oracles
+          persist-credentials: false
+
+      - name: Check out the comparison engine
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-rules-engine
+          ref: ${{ env.ENGINE_SHA }}
+          path: axiom-rules-engine
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          enable-cache: false
+
+      - name: Install the Vermont pilot oracle runtime
+        run: |
+          uv --no-config venv --python 3.13 "$RUNNER_TEMP/mapper-venv"
+          uv --no-config pip install --python "$RUNNER_TEMP/mapper-venv/bin/python" \
+            ./axiom-mappings 'policyengine-us==2.115.1' 'policyengine-core==3.34.10' 'spm-calculator==1.1.0'
+
+      - name: Collect unmapped Vermont evidence at the PR head
+        run: |
+          "$RUNNER_TEMP/mapper-venv/bin/python" -I rulespec-us/tools/pr_oracle_mapping.py collect \
+            --repo rulespec-us --base "$RULESPEC_BASE" --head "$RULESPEC_HEAD" --action "$PR_ACTION" \
+            --output "$RUNNER_TEMP/oracle-mapping/evidence.json"
+
+      - name: Run the mapping agent
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          "$RUNNER_TEMP/mapper-venv/bin/python" -I rulespec-us/tools/pr_oracle_mapping.py propose \
+            --evidence "$RUNNER_TEMP/oracle-mapping/evidence.json" \
+            --output "$RUNNER_TEMP/oracle-mapping/proposal.json"
+
+      - name: Build the comparison engine
+        working-directory: axiom-oracles
+        run: |
+          uv run --locked --python 3.13 python -m axiom_oracles.engine_identity build \
+            --repo ../axiom-rules-engine \
+            --binary ../axiom-rules-engine/target/release/axiom-rules-engine \
+            -- cargo build --release --locked --bin axiom-rules-engine -j 4
+
+      - name: Verify the proposed mapping with both engines
+        run: |
+          "$RUNNER_TEMP/mapper-venv/bin/python" -I rulespec-us/tools/pr_oracle_mapping.py verify \
+            --repo rulespec-us --oracles axiom-oracles \
+            --engine axiom-rules-engine/target/release/axiom-rules-engine \
+            --evidence "$RUNNER_TEMP/oracle-mapping/evidence.json" \
+            --proposal "$RUNNER_TEMP/oracle-mapping/proposal.json" \
+            --output "$RUNNER_TEMP/oracle-mapping/verification.json"
+
+      - name: Upload the draft mapping and evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: oracle-mapping
+          path: ${{ runner.temp }}/oracle-mapping/*.json
+          retention-days: 14
