@@ -9,17 +9,36 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: pr-oracle-mapping-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      allowed: ${{ steps.pr.outputs.allowed }}
+    steps:
+      - name: Check repository membership and exact PR head
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RULESPEC_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$RULESPEC_HEAD" '
+              "allowed=" + ((.head.repo.full_name == $repo and .head.sha == $sha and
+                (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | tostring)
+            ' >> "$GITHUB_OUTPUT"
+
   oracle-mapper:
     # The model credential is available only for trusted same-repository PRs.
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
