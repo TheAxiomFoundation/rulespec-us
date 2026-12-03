@@ -22,6 +22,7 @@ AXIOM_PARAMETER = MODULE + "#shelter_deduction_maximum"
 AXIOM_INPUT = MODULE + "#input.household_is_senior_or_disabled"
 PE_VERSION = "2.115.1"
 MODEL = "gpt-5.5"
+MODEL_PRICING_URL = "https://developers.openai.com/api/docs/models/gpt-5.5"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -108,7 +109,60 @@ def collect(
     )
 
 
-def propose(evidence: dict) -> dict:
+def record_model_usage(result: dict, evidence: dict, output: Path) -> None:
+    usage = result.get("usage")
+    report = {
+        "rulespec_head": evidence["rulespec_head"],
+        "model": result.get("model", MODEL),
+        "response_id": result.get("id"),
+        "response_status": result.get("status"),
+        "service_tier": result.get("service_tier"),
+        "usage": usage,
+        "estimated_cost_usd": None,
+        "pricing_source": MODEL_PRICING_URL,
+    }
+    lines = ["API usage is unavailable for this response."]
+    if usage and "input_tokens" in usage and "output_tokens" in usage:
+        input_tokens = usage["input_tokens"]
+        cached_tokens = (usage.get("input_tokens_details") or {}).get(
+            "cached_tokens", 0
+        )
+        output_tokens = usage["output_tokens"]
+        reasoning_tokens = (usage.get("output_tokens_details") or {}).get(
+            "reasoning_tokens", 0
+        )
+        # GPT-5.5 standard rates in USD per million tokens.
+        input_rate, cached_rate, output_rate = (5.0, 0.50, 30.0)
+        if input_tokens > 272_000:
+            input_rate *= 2
+            cached_rate *= 2
+            output_rate *= 1.5
+        uncached_tokens = input_tokens - cached_tokens
+        cost = (
+            uncached_tokens * input_rate
+            + cached_tokens * cached_rate
+            + output_tokens * output_rate
+        ) / 1_000_000
+        report["estimated_cost_usd"] = cost
+        report["standard_usd_per_million_tokens"] = {
+            "uncached_input": input_rate,
+            "cached_input": cached_rate,
+            "output": output_rate,
+        }
+        lines = [
+            f"**Estimated OpenAI cost at standard rates** ${cost:.6f}",
+            f"- Input tokens {input_tokens:,}, including {cached_tokens:,} cached",
+            f"- Output tokens {output_tokens:,}, including {reasoning_tokens:,} reasoning",
+            f"- Rates use the published [GPT-5.5 pricing]({MODEL_PRICING_URL})",
+        ]
+    write(output, report)
+    print(lines[0].replace("**", ""))
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as handle:
+            handle.write("### Mapping agent cost\n\n" + "\n".join(lines) + "\n\n")
+
+
+def propose(evidence: dict, usage_output: Path) -> dict:
     fields = (
         "decision",
         "variable",
@@ -172,6 +226,7 @@ def propose(evidence: dict) -> dict:
         raise RuntimeError(
             f"Mapping model returned HTTP {error.code} ({code})"
         ) from None
+    record_model_usage(result, evidence, usage_output)
     messages = [
         part["text"]
         for item in result.get("output", [])
@@ -337,7 +392,9 @@ def main() -> None:
     if args.stage == "collect":
         collect(args.repo.resolve(), args.base, args.head, args.action, args.output)
     elif args.stage == "propose":
-        write(args.output, propose(read(args.evidence)))
+        evidence = read(args.evidence)
+        proposal = propose(evidence, args.output.with_name("model-usage.json"))
+        write(args.output, proposal)
     else:
         report = verify(
             args.repo.resolve(),
