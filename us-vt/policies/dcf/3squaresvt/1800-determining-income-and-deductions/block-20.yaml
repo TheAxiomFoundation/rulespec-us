@@ -1,0 +1,132 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+    source_sha256: aedb4d7c45602bd094998b21464293dc81a957c95d32ec082b7897ec8ea836cd
+  summary: |-
+    Budget income for each eligible student , starting with the month the income is received in the following order:
+    Divide the remaining education assistance by the number of months the income is intended to cover.
+inputs:
+  - name: student_is_eligible
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: budget_month_is_on_or_after_income_receipt_month
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: student_financial_assistance
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: assistance_under_title_iv_or_bureau_of_indian_affairs_programs
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: remaining_assistance_earmarked_or_available_for_allowable_school_expenses
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: further_remaining_assistance_student_states_used_for_allowable_student_expenses
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: education_assistance_intended_coverage_months
+    entity: Person
+    dtype: Count
+    period: Month
+rules:
+  - name: assistance_after_federal_program_exclusions
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Vermont 3SquaresVT Manual 1800, block 20, first exclusion.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: Exclude all student financial assistance received under programs in Title IV of the Higher Education Act or under Bureau of Indian Affairs student assistance programs.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          max(0, student_financial_assistance - assistance_under_title_iv_or_bureau_of_indian_affairs_programs)
+  - name: assistance_after_school_expense_exclusion
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Vermont 3SquaresVT Manual 1800, block 20, second exclusion.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: Exclude any student assistance earmarked or made available for allowable school expenses.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: in the following order
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          max(0, assistance_after_federal_program_exclusions - remaining_assistance_earmarked_or_available_for_allowable_school_expenses)
+  - name: remaining_countable_education_assistance
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Vermont 3SquaresVT Manual 1800, block 20, third exclusion.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: Exclude any remaining student assistance the student states are used for allowable student expenses.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          max(0, assistance_after_school_expense_exclusion - further_remaining_assistance_student_states_used_for_allowable_student_expenses)
+  - name: budgeted_monthly_education_assistance
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Vermont 3SquaresVT Manual 1800, block 20, budgeting instruction and final division.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: Budget income for each eligible student , starting with the month the income is received
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-vt/manual/dcf/3squaresvt/1800-determining-income-and-deductions/block-20
+              excerpt: Divide the remaining education assistance by the number of months the income is intended to cover.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if student_is_eligible and budget_month_is_on_or_after_income_receipt_month:
+            remaining_countable_education_assistance / education_assistance_intended_coverage_months
+          else: 0

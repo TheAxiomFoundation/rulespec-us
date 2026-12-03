@@ -1,0 +1,147 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+    source_sha256: 1f59b900f41e1d9bbaa6b9e810d48d602fee9e03577f9c63193b9e0ba8341f41
+  summary: |-
+    Eligible EDGs with one or 2 members receive no less than the minimum monthly benefit .
+    Exception: Benefits are no t issued when the prorated initial month’s issuance is less than $10.
+    Full benefits start the first day of the month following the initial month, if eligible.
+inputs:
+  - name: edg_is_eligible
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: member_count
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: calculated_monthly_benefit
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: minimum_monthly_benefit
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: is_initial_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: prorated_initial_month_issuance
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: edg_is_eligible_on_day
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: day_is_first_day_of_month_following_initial_month
+    entity: Household
+    dtype: Boolean
+    period: Day
+rules:
+  - name: minimum_benefit_member_count_lower_bound
+    kind: parameter
+    dtype: Count
+    source: Minimum Benefits, eligible EDGs
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: one or 2 members
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          1
+  - name: minimum_benefit_member_count_upper_bound
+    kind: parameter
+    dtype: Count
+    source: Minimum Benefits, eligible EDGs
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: one or 2 members
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          2
+  - name: initial_month_issuance_threshold
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Minimum Benefits, initial-month exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: less than $10
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          10
+  - name: monthly_benefit_issuance
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Minimum Benefits, minimum monthly benefit and initial-month exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: Eligible EDGs with one or 2 members receive no less than the minimum monthly benefit .
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: Benefits are no t issued when the prorated initial month’s issuance is less than $10.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if not edg_is_eligible: 0
+          else: if is_initial_month:
+            if prorated_initial_month_issuance < initial_month_issuance_threshold: 0
+            else: prorated_initial_month_issuance
+          else: if member_count >= minimum_benefit_member_count_lower_bound and member_count <= minimum_benefit_member_count_upper_bound:
+            max(calculated_monthly_benefit, minimum_monthly_benefit)
+          else: calculated_monthly_benefit
+  - name: full_benefits_start
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Minimum Benefits, full-benefit start day
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/minimumbenefits/block-1
+              excerpt: Full benefits start the first day of the month following the initial month, if eligible.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          edg_is_eligible_on_day
+          and day_is_first_day_of_month_following_initial_month
