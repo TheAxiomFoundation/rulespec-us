@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: pr-oracle-mapping-${{ github.event.pull_request.number }}
@@ -22,18 +21,21 @@ jobs:
     outputs:
       allowed: ${{ steps.pr.outputs.allowed }}
     steps:
-      - name: Check repository membership and exact PR head
+      - name: Verify the exact PR head is on an upstream branch
         id: pr
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           RULESPEC_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
-            jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$RULESPEC_HEAD" '
-              "allowed=" + ((.head.repo.full_name == $repo and .head.sha == $sha and
-                (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | tostring)
-            ' >> "$GITHUB_OUTPUT"
+          ref="refs/heads/$GITHUB_HEAD_REF"
+          git check-ref-format "$ref"
+          upstream_sha=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" | cut -f1)
+          if [[ -n "$upstream_sha" && "$upstream_sha" == "$RULESPEC_HEAD" ]]; then
+            echo "Verified the exact PR commit on the upstream branch."
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The PR head is outside the upstream branches."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+          fi
 
   oracle-mapper:
     # The model credential is available only for trusted same-repository PRs.
