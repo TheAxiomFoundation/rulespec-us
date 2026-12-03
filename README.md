@@ -49,6 +49,8 @@ PR touches 7 CFR 273.24, its 273.7 import, the grid's companion fixture, or
 the check itself. It compares the PR head with its merge base against the
 same PolicyEngine-US wheel and receipted Axiom engine. The pinned
 `axiom-oracles` checkout supplies the mappings and the simulation runner.
+The score compares person-level SNAP work-requirements eligibility.
+The ABAWD exception and work-requirements outputs are kept as diagnostics.
 
 The job summary shows matching case/output pairs and new or resolved
 disagreements. The `pr-oracle-validation` artifact includes both engine

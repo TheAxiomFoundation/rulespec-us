@@ -208,6 +208,7 @@ def run(args: argparse.Namespace, selection: dict) -> dict:
                     str(args.engine),
                     "--output",
                     str(output),
+                    "--compare-work-requirements",
                     "--standalone-policyengine-us",
                     PE_US_VERSION,
                     PE_CORE_VERSION,
