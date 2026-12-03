@@ -12,6 +12,9 @@ import tempfile
 from pathlib import Path
 
 SUITE = "us-snap-abawd-grid"
+PE_US_VERSION = "2.165.5"
+PE_CORE_VERSION = "3.42.0"
+SPM_CALCULATOR_VERSION = "1.1.0"
 # Module, direct import, and the fixture that supplies inputs to this suite.
 SUITE_PATHS = {
     "us/regulations/7-cfr/273/7.yaml",
@@ -118,12 +121,11 @@ def compare_reports(base: dict, candidate: dict) -> dict:
 
 
 def run(args: argparse.Namespace, selection: dict) -> dict:
-    # The caller checks out a fixed axiom-oracles commit. The suite owns both
-    # mappings and its existing package pins. RuleSpec supplies source and cases.
+    # The pinned harness owns the mapping and simulations. This PR check
+    # supplies a standalone oracle stack and evaluates both revisions with it.
     sys.path.insert(0, str(args.oracles))
-    import yaml
     from axiom_oracles.engine_identity import engine_receipt
-    from axiom_oracles.pinned_artifacts import lookup, requirement
+    from axiom_oracles.pinned_artifacts import PinnedArtifact, fetch
 
     report = dict(selection)
     report["axiom_oracles_commit"] = git(args.oracles, "rev-parse", "HEAD")
@@ -132,20 +134,25 @@ def run(args: argparse.Namespace, selection: dict) -> dict:
         raise ValueError("Engine receipt does not match the comparison engine pin")
     report["engine_commit"] = receipt["commit"]
     report["engine_binary_sha256"] = receipt["binary_sha256"]
-    config = yaml.safe_load(
-        (args.oracles / "comparisons" / f"{SUITE}.yaml").read_text()
+    wheel = PinnedArtifact(
+        name="policyengine-us",
+        version=PE_US_VERSION,
+        url=(
+            "https://files.pythonhosted.org/packages/5c/29/"
+            "ee4b6ab733e34a1d98342408e381d8c2df9a5e6431c10d3c045af1896dc3/"
+            f"policyengine_us-{PE_US_VERSION}-py3-none-any.whl"
+        ),
+        sha256="e71f6242d5ebfe2a95a26f1b45d7872e085207540e24016bb492af35f5d80ac3",
+        found_in="PyPI",
     )
-    params = config["runner"]["parameters"]
-    wheel = lookup("policyengine-us", params["policyengine_us_version"])
-    if wheel is None:
-        raise ValueError("PR comparison requires a verified PolicyEngine-US wheel")
+    wheel_path = fetch(wheel)
     report["policyengine_us_wheel_sha256"] = wheel.sha256
     pins = [
-        requirement(f"{name.replace('_', '-')}=={params[name + '_version']}")
-        for name in ("policyengine", "policyengine_us", "policyengine_core")
+        f"policyengine-us @ {wheel_path.resolve().as_uri()}",
+        f"policyengine-core=={PE_CORE_VERSION}",
+        f"spm-calculator=={SPM_CALCULATOR_VERSION}",
+        "pyyaml==6.0.3",
     ]
-    # Use the same legacy SPM companion as the registry runner.
-    pins += ["spm-calculator==0.3.1", "pyyaml==6.0.3"]
     generator = args.oracles / "scripts" / "generate_snap_abawd_boundary.py"
 
     with tempfile.TemporaryDirectory(prefix="rulespec-pr-oracle-") as scratch:
@@ -153,7 +160,7 @@ def run(args: argparse.Namespace, selection: dict) -> dict:
         venv = workspace / "oracle-venv"
         python = venv / "bin" / "python"
         subprocess.run(
-            ["uv", "--no-config", "venv", "--python", params["python"], str(venv)],
+            ["uv", "--no-config", "venv", "--python", "3.13", str(venv)],
             check=True,
         )
         subprocess.run(
@@ -201,6 +208,10 @@ def run(args: argparse.Namespace, selection: dict) -> dict:
                     str(args.engine),
                     "--output",
                     str(output),
+                    "--standalone-policyengine-us",
+                    PE_US_VERSION,
+                    PE_CORE_VERSION,
+                    SPM_CALCULATOR_VERSION,
                 ],
                 check=True,
                 cwd=args.oracles,
