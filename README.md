@@ -42,6 +42,23 @@ lives at `us/statutes/7/2015/e.yaml`, `us-ca:regulations/mpp/63-300/1` at
 `us-ca/regulations/mpp/63-300/1.yaml`. Ids are identical to the
 pre-consolidation layout; only file locations changed.
 
+## PR oracle validation
+
+The **PR oracle validation** check runs the live SNAP ABAWD case grid when a
+PR touches 7 CFR 273.24, its 273.7 import, the grid's companion fixture, or
+the check itself. It compares the PR head with its merge base against the
+same PolicyEngine-US wheel and receipted Axiom engine. The pinned
+`axiom-oracles` checkout supplies the mappings and the simulation runner.
+The score compares person-level SNAP work-requirements eligibility.
+The ABAWD exception and work-requirements outputs are kept as diagnostics.
+
+The job summary shows matching case/output pairs and new or resolved
+disagreements. The `pr-oracle-validation` artifact includes both engine
+reports, the paired summary, and the commit and runtime identities. A change
+to a case's inputs takes that case out of the before/after score. A PR
+outside this suite's scope reports `not_compared`. Execution errors fail
+the job. Numerical differences are reported for review.
+
 ## Known gaps (ratcheted)
 
 - `known-dangling.yaml`: program-spec scope entries that don't resolve to a

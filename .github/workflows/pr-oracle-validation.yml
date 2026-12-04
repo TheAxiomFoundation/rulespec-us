@@ -1,0 +1,105 @@
+name: PR oracle validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-oracle-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TARGET_SHA: ${{ github.event.pull_request.base.sha }}
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  select-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.selection.outputs.selected }}
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: rulespec-us
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select live comparison
+        id: selection
+        run: |
+          python3 rulespec-us/tools/pr_oracle_validation.py --plan \
+            --rulespec rulespec-us --target "$TARGET_SHA" --candidate "$CANDIDATE_SHA" \
+            --output "$RUNNER_TEMP/pr-oracle"
+
+  live-oracle:
+    needs: select-suite
+    if: needs.select-suite.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORACLES_SHA: b300e91d2412b13cfb3e3cc11ce19f2716f48d71
+      # This is the engine that validated the legacy 7 CFR 273.24 module.
+      # Use it for both sides until that module moves to singular citations.
+      ENGINE_SHA: ffd8213271947b0189a9dd61a055c1e0e78908a0
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: rulespec-us
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the comparison harness
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-oracles
+          ref: ${{ env.ORACLES_SHA }}
+          path: axiom-oracles
+          persist-credentials: false
+
+      - name: Check out the comparison engine
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-rules-engine
+          ref: ${{ env.ENGINE_SHA }}
+          path: axiom-rules-engine
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          enable-cache: false
+
+      - name: Build the comparison engine
+        working-directory: axiom-oracles
+        run: |
+          uv run --locked --python 3.13 python -m axiom_oracles.engine_identity build \
+            --repo ../axiom-rules-engine \
+            --binary ../axiom-rules-engine/target/release/axiom-rules-engine \
+            -- cargo build --release --locked --bin axiom-rules-engine -j 4
+
+      - name: Run live oracle on base and candidate
+        id: comparison
+        working-directory: axiom-oracles
+        run: |
+          uv run --locked --python 3.13 python ../rulespec-us/tools/pr_oracle_validation.py \
+            --rulespec ../rulespec-us --target "$TARGET_SHA" --candidate "$CANDIDATE_SHA" \
+            --oracles . --engine-commit "$ENGINE_SHA" \
+            --engine ../axiom-rules-engine/target/release/axiom-rules-engine \
+            --output "$RUNNER_TEMP/pr-oracle"
+
+      - name: Upload comparison evidence
+        if: always() && (steps.comparison.outcome == 'success' || steps.comparison.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-oracle-validation
+          path: ${{ runner.temp }}/pr-oracle/*.json
+          if-no-files-found: error
+          retention-days: 14
