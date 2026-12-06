@@ -1,0 +1,105 @@
+format: rulespec/v1
+module:
+  summary: |-
+    The CAO must exclude payments used to either voluntarily or involuntarily repay an overpayment from the same source.
+    For the CAO to exclude the repayments, the person must still be receiving the source of income being repaid (for example, Social Security).
+    Exception: The CAO must not exclude the amount recouped for an overpayment of public assistance due to intentional failure to comply with that program's eligibility requirements.
+  source_verification:
+    corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+    source_sha256: ec82b4cd33a9695c6e1dc0ce733cb104705bf9a764f9540b74625e396b8a662e
+  proof_validation:
+    required: true
+inputs:
+  - name: overpayment_repayment_amount
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: repayment_is_from_same_income_source
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: still_receiving_income_source_being_repaid
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: repayment_is_by_recoupment
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: overpayment_is_public_assistance
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: overpayment_due_to_intentional_failure_to_comply
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: source_gross_income_before_repayment
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: overpayment_repayment_excluded_income
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Pennsylvania SNAP Handbook 550.5, block-18, repayment exclusion and Exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: The CAO must exclude payments used to either voluntarily or involuntarily repay an overpayment from the same source.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: For the CAO to exclude the repayments, the person must still be receiving the source of income being repaid (for example, Social Security).
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: The repayment may be made either by recoupment or by direct payment.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: The CAO must not exclude the amount recouped for an overpayment of public assistance due to intentional failure to comply with that program's eligibility requirements.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if repayment_is_from_same_income_source and still_receiving_income_source_being_repaid:
+            if repayment_is_by_recoupment and overpayment_is_public_assistance and overpayment_due_to_intentional_failure_to_comply:
+              0
+            else: overpayment_repayment_amount
+          else: 0
+  - name: source_income_after_overpayment_repayment_exclusion
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Pennsylvania SNAP Handbook 550.5, block-18, NOTE and Exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: The CAO will deduct the repayment amount from the gross income for SNAP while the overpayment is being recovered by the source.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/550-income-550-5-income-excluded-in-computing-eligibility/block-18
+              excerpt: The amount of cash assistance before recoupment must be used to determine the SNAP benefit.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          max(0, source_gross_income_before_repayment - overpayment_repayment_excluded_income)

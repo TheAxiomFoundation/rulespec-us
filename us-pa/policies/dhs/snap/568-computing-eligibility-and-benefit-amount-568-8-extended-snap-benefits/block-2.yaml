@@ -1,0 +1,121 @@
+format: rulespec/v1
+module:
+  summary: |-
+    The CAO must calculate the Extended SNAP benefit amount using the income the household received in the last month of TANF eligibility minus the TANF grant.
+    The SNAP benefits must be equal to or greater than the amount received before TANF ended.
+    This adjusted SNAP benefit amount remains in effect during the five-month Extended SNAP period, unless the household is recertified or found ineligible because of failure to cooperate with an audit.
+  source_verification:
+    corpus_citation_path: us-pa/manual/dhs/snap/568-computing-eligibility-and-benefit-amount-568-8-extended-snap-benefits/block-2
+    source_sha256: 91b0ea5c6e120d30fcfe2dbc9a6d4dbac6be48daeb94c76ad14b394de34fd88e
+  proof_validation:
+    required: true
+inputs:
+  - name: income_received_in_last_month_of_tanf_eligibility
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: tanf_grant_in_last_month_of_eligibility
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: snap_benefit_calculated_using_income_after_tanf_grant_removal
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: snap_benefit_received_before_tanf_ended
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: extended_snap_period_month_number
+    entity: Household
+    dtype: Integer
+    period: Month
+  - name: household_is_recertified
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: household_found_ineligible_for_failure_to_cooperate_with_audit
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: extended_snap_period_months
+    kind: parameter
+    dtype: Integer
+    period: Month
+    source: Pennsylvania SNAP Handbook 568.8, block 2, second paragraph
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/568-computing-eligibility-and-benefit-amount-568-8-extended-snap-benefits/block-2
+              excerpt: five-month Extended SNAP period
+    versions:
+      - effective_from: '2020-11-09'
+        formula: |-
+          5
+  - name: extended_snap_calculation_income
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Pennsylvania SNAP Handbook 568.8, block 2, first paragraph
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/568-computing-eligibility-and-benefit-amount-568-8-extended-snap-benefits/block-2
+              excerpt: using the income the household received in the last month of TANF eligibility minus the TANF grant.
+    versions:
+      - effective_from: '2020-11-09'
+        formula: |-
+          income_received_in_last_month_of_tanf_eligibility - tanf_grant_in_last_month_of_eligibility
+  - name: adjusted_extended_snap_benefit_amount
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Pennsylvania SNAP Handbook 568.8, block 2, first and second paragraphs
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/568-computing-eligibility-and-benefit-amount-568-8-extended-snap-benefits/block-2
+              excerpt: The SNAP benefits must be equal to or greater than the amount received before TANF ended.
+    versions:
+      - effective_from: '2020-11-09'
+        formula: |-
+          max(0, snap_benefit_calculated_using_income_after_tanf_grant_removal, snap_benefit_received_before_tanf_ended)
+  - name: adjusted_extended_snap_amount_remains_in_effect
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 568.8, block 2, second paragraph
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/568-computing-eligibility-and-benefit-amount-568-8-extended-snap-benefits/block-2
+              excerpt: remains in effect during the five-month Extended SNAP period, unless the household is recertified or found ineligible because of failure to cooperate with an audit.
+    versions:
+      - effective_from: '2020-11-09'
+        formula: |-
+          extended_snap_period_month_number >= 1
+          and extended_snap_period_month_number <= extended_snap_period_months
+          and not household_is_recertified
+          and not household_found_ineligible_for_failure_to_cooperate_with_audit
