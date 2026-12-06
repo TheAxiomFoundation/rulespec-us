@@ -1,0 +1,75 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us/statute/42/1382/c/9
+    source_sha256: 07500165d5184cd30e50cd3ccad9f647058e0bcaccccea88f48bb36b2dc33cb8
+  summary: |-
+    any nonrecurring income which is paid to an individual in the first month of any period of eligibility shall be taken into account in determining the amount of the benefit under this subchapter of such individual (and his eligible spouse, if any) only for that month
+inputs:
+  - name: income_is_otherwise_nonrecurring
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: income_is_payments_in_varying_amounts_from_same_or_similar_source_for_same_or_similar_purpose
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: income_paid_in_first_month_of_eligibility_period
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: benefit_month_is_month_that_income_was_paid
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: income_amount
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: nonrecurring_income_for_first_month_treatment
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 42 USC 1382(c)(9)(B)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us/statute/42/1382/c/9
+              excerpt: For purposes of subparagraph (A), payments to an individual in varying amounts from the same or similar source for the same or similar purpose shall not be considered to be nonrecurring income.
+    versions:
+      - effective_from: '1974-01-01'
+        formula: |-
+          income_is_otherwise_nonrecurring
+          and not income_is_payments_in_varying_amounts_from_same_or_similar_source_for_same_or_similar_purpose
+  - name: first_month_nonrecurring_income_counted
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 42 USC 1382(c)(9)(A)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/statute/42/1382/c/9
+              excerpt: Notwithstanding paragraphs (1) and (2), any nonrecurring income which is paid to an individual in the first month of any period of eligibility shall be taken into account in determining the amount of the benefit under this subchapter of such individual (and his eligible spouse, if any) only for that month, and shall not be taken into account in determining the amount of the benefit for any other month.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us/statute/42/1382/c/9
+              excerpt: For purposes of subparagraph (A), payments to an individual in varying amounts from the same or similar source for the same or similar purpose shall not be considered to be nonrecurring income.
+    versions:
+      - effective_from: '1974-01-01'
+        formula: |-
+          if nonrecurring_income_for_first_month_treatment and income_paid_in_first_month_of_eligibility_period and benefit_month_is_month_that_income_was_paid: income_amount else: 0
