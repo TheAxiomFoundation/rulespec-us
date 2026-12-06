@@ -1,0 +1,150 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+    source_sha256: fe8705837c31d2451e5f70d87d9e26b65e0ee261210de6345336731e0283bab2
+  summary: |-
+    Applicant EDGs’ disqualification period begins the month of application.
+    Add the value of the countable transferred assets to the value of the EDG’s other countable assets.
+    Subtract the appropriate asset limit for the EDG from the amount in Step One.
+    Notify the EDG of their disqualification, and how long the disqualification will last.
+  deferred_outputs:
+    - output: us-ct:policies/dss/snap/transferredassets/block-4#transfer_disqualification_period
+      reason: 'Cannot be computed until Disqualification Period Table is encoded.'
+inputs:
+  - name: edg_is_applicant
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: month_is_application_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_is_active
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: month_follows_advance_notice_expiration_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_requested_fair_hearing
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_requested_continued_benefits_pending_hearing_decision
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: countable_transferred_assets
+    entity: Household
+    dtype: Money
+    period: Month
+  - name: other_countable_assets
+    entity: Household
+    dtype: Money
+    period: Month
+  - name: appropriate_asset_limit
+    entity: Household
+    dtype: Money
+    period: Month
+rules:
+  - name: applicant_transfer_disqualification_begins
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Transferred Assets, applicant disqualification start.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Applicant EDGs’ disqualification period begins the month of application.'
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          edg_is_applicant and month_is_application_month
+  - name: active_transfer_disqualification_begins
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Transferred Assets, active disqualification start and hearing exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Active EDGs’ disqualification period begins the month following the month the advance notice expires, unless the EDG requested:'
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: |-
+                a fair hearing , and
+
+                continued benefits pending the hearing decision.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          edg_is_active
+          and month_follows_advance_notice_expiration_month
+          and not (
+            edg_requested_fair_hearing
+            and edg_requested_continued_benefits_pending_hearing_decision
+          )
+  - name: combined_countable_assets_for_transfer_disqualification
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Transferred Assets, determine disqualification period, addition step.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Add the value of the countable transferred assets to the value of the EDG’s other countable assets.'
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          countable_transferred_assets + other_countable_assets
+  - name: transfer_disqualification_table_comparison_amount
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Transferred Assets, subtraction step, table comparison and notice of disqualification duration.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Subtract the appropriate asset limit for the EDG from the amount in Step One.'
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Compare the result to the Disqualification Period Table to determine the period the EDG is disqualified from receiving SNAP benefits.'
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/transferredassets/block-4
+              excerpt: 'Notify the EDG of their disqualification, and how long the disqualification will last.'
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          combined_countable_assets_for_transfer_disqualification - appropriate_asset_limit
