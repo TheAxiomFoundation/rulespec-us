@@ -1,0 +1,103 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Process the application without the expense if verification for a questionable expense is not submitted prior to the end of the 30-day processing period.
+    Postpone verification for expedited service month(s), unless verification can be provided in time to meet the 7-day standard of promptness.
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-17
+    source_sha256: 591f2c64a84410c8709697bde01eb2b548c9de67fac1087321909a09ebcb5ec2
+  proof_validation:
+    required: true
+inputs:
+  - name: expense_is_questionable
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: verification_submitted_before_processing_period_end
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: application_processing_days_elapsed
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: month_is_expedited_service_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: earliest_processing_day_verification_can_be_provided
+    entity: Household
+    dtype: Count
+    period: Month
+rules:
+  - name: application_processing_period_days
+    kind: parameter
+    dtype: Count
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, 30-day processing period
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-17
+              excerpt: end of the 30-day processing period
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          30
+  - name: expedited_service_promptness_days
+    kind: parameter
+    dtype: Count
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, 7-day standard of promptness
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-17
+              excerpt: meet the 7-day standard of promptness
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          7
+  - name: application_processed_without_questionable_expense
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, application processing without unverified questionable expense
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-17
+              excerpt: Process the application without the expense if verification for a questionable expense is not submitted prior to the end of the 30-day processing period.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          expense_is_questionable
+          and application_processing_days_elapsed >= application_processing_period_days
+          and not verification_submitted_before_processing_period_end
+  - name: expedited_month_verification_postponed
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, expedited service verification postponement and promptness exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-17
+              excerpt: Postpone verification for expedited service month(s), unless verification can be provided in time to meet the 7-day standard of promptness.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          month_is_expedited_service_month
+          and earliest_processing_day_verification_can_be_provided > expedited_service_promptness_days
