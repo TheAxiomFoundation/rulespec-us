@@ -1,0 +1,116 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+    source_sha256: cdc9d8a50a928539627a27758436aa49c719cb0b3ad8271f14a6a0a372f8841e
+  summary: |-
+    Allow the actual cost of dependent care expenses. Dependent care is limited to individuals:
+
+    under the age of 18, or
+
+    an incapacitated person of any age.
+
+    Note: The individual needing the care does not have to be a SNAP household member or live with the SNAP household as long as someone in the EDG is responsible for their care.
+inputs:
+  - name: age
+    entity: Person
+    dtype: Integer
+    period: Month
+  - name: incapacitated
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: edg_member_responsible_for_care
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: dependent_care_expenses_incurred
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: actual_dependent_care_cost
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: dependent_care_age_limit
+    kind: parameter
+    dtype: Integer
+    source: Connecticut SNAP Policy Manual, Dependent Care, age limitation
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: under the age of 18
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          18
+  - name: person_qualifies_for_dependent_care
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Dependent Care, individual limitations and responsibility note
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: under the age of 18, or
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: an incapacitated person of any age.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: as long as someone in the EDG is responsible for their care.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: does not have to be a SNAP household member or live with the SNAP household
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          edg_member_responsible_for_care
+          and (age < dependent_care_age_limit or incapacitated)
+  - name: allowed_dependent_care_cost
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Dependent Care, actual expenses and qualifying individuals
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: Allow the actual cost of dependent care expenses.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+              excerpt: Dependent care is limited to individuals
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/dependentcare/block-1
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if person_qualifies_for_dependent_care and dependent_care_expenses_incurred: actual_dependent_care_cost else: 0
