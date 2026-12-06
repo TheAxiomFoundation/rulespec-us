@@ -1,0 +1,110 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+    source_sha256: 557aa1c553871d48662abe37f4e49c6a8b5bfaa26c49d3fa3c0f197202bf949c
+  summary: |-
+    Issue prorated benefits at renewal if the EDG:
+    Files for renewal within 30 days after the end of the benefit period.
+    Exception: Do not prorate benefits if a migrant or seasonal farmworker EDG files for renewal within 30 days after the end of the benefit period.
+inputs:
+  - name: is_renewal
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: renewal_filing_days_after_benefit_period_end
+    entity: Household
+    dtype: Integer
+    period: Day
+  - name: edg_is_migrant_or_seasonal_farmworker
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: day_is_from_application_file_date_through_last_day_of_month
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: edg_is_at_fault_for_renewal_delay
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: day_is_from_required_action_date_through_end_of_that_month
+    entity: Household
+    dtype: Boolean
+    period: Day
+rules:
+  - name: late_renewal_filing_window_days
+    kind: parameter
+    dtype: Count
+    source: Connecticut SNAP Policy Manual, Prorated Benefits, renewal filing paragraph and farmworker exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Files for renewal within 30 days after the end of the benefit period."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          30
+  - name: prorated_benefit_day_under_late_renewal
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Connecticut SNAP Policy Manual, Prorated Benefits, renewal chapeau, filing paragraph and farmworker exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Issue prorated benefits at renewal if the EDG:"
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Files for renewal within 30 days after the end of the benefit period. Benefits are issued from the application file date through the last day of the month."
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Exception: Do not prorate benefits if a migrant or seasonal farmworker EDG files for renewal within 30 days after the end of the benefit period."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          is_renewal
+          and renewal_filing_days_after_benefit_period_end > 0
+          and renewal_filing_days_after_benefit_period_end <= late_renewal_filing_window_days
+          and day_is_from_application_file_date_through_last_day_of_month
+          and not edg_is_migrant_or_seasonal_farmworker
+  - name: prorated_benefit_day_under_edg_caused_renewal_delay
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Connecticut SNAP Policy Manual, Prorated Benefits, renewal chapeau and EDG-at-fault renewal delay paragraph.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Issue prorated benefits at renewal if the EDG:"
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/proratedbenefits/block-3
+              excerpt: "Is at fault for a delay in the renewal process. Benefits are issued from the date the EDG takes the required action to the end of that month."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          is_renewal
+          and edg_is_at_fault_for_renewal_delay
+          and day_is_from_required_action_date_through_end_of_that_month
