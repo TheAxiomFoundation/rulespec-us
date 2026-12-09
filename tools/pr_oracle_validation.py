@@ -170,8 +170,8 @@ def compare_reports(base: dict, candidate: dict) -> dict:
     reviewed = {
         case_key(row): row["disposition"]["id"]
         for row in candidate.get("mismatches", [])
-        if row.get("disposition", {}).get("disposition")
-        not in (None, "unexplained", "axiom_encoding_gap")
+        if (row.get("disposition") or {}).get("disposition")
+        not in (None, "unexplained")
     }
     missing = sorted(before.keys() - after.keys())
     added = sorted(after.keys() - before.keys())

@@ -74,14 +74,15 @@ def test_even_an_empty_candidate_fails_for_lost_coverage():
     assert result["missing_pairs"] == [("exception", "older"), ("exception", "younger")]
 
 
-def test_disposition_applies_only_to_its_case_and_output():
+@pytest.mark.parametrize("disposition", ["explained_residual", "axiom_encoding_gap"])
+def test_disposition_applies_only_to_its_case_and_output(disposition):
     base = report(True, True)
     candidate = report(False, False)
     candidate["mismatches"] = [
         {
             "concept": "exception",
             "case_id": "older",
-            "disposition": {"id": "reviewed", "disposition": "explained_residual"},
+            "disposition": {"id": "reviewed", "disposition": disposition},
         }
     ]
     result = compare_reports(base, candidate)
