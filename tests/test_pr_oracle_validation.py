@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from pr_oracle_validation import compare_reports
+from pr_oracle_validation import compare_reports, suite_sources
 
 
 def report(first: bool, second: bool) -> dict:
@@ -52,3 +52,66 @@ def test_oracle_drift_refuses_comparison():
     candidate["cases"][0]["policyengine"] = False
     with pytest.raises(ValueError, match="Oracle returned different values"):
         compare_reports(base, candidate)
+
+
+def test_changed_inputs_cannot_mask_a_regression():
+    base = report(True, True)
+    candidate = report(False, True)
+    candidate["cases"][1]["inputs"]["age"] = 63
+    result = compare_reports(base, candidate)
+    assert result["status"] == "regressed"
+    assert result["blockers"] == ["unexplained_regression", "changed_inputs"]
+    assert result["unexplained_new_disagreements"] == [
+        {"concept": "exception", "case_id": "older"}
+    ]
+
+
+def test_even_an_empty_candidate_fails_for_lost_coverage():
+    base = report(True, True)
+    candidate = {**base, "cases": []}
+    result = compare_reports(base, candidate)
+    assert result["blockers"] == ["missing_pairs"]
+    assert result["missing_pairs"] == [("exception", "older"), ("exception", "younger")]
+
+
+def test_disposition_applies_only_to_its_case_and_output():
+    base = report(True, True)
+    candidate = report(False, False)
+    candidate["mismatches"] = [
+        {
+            "concept": "exception",
+            "case_id": "older",
+            "disposition": {"id": "reviewed", "disposition": "explained_residual"},
+        }
+    ]
+    result = compare_reports(base, candidate)
+    assert result["new_disagreements"] == 2
+    assert result["dispositioned_new_disagreements"] == [
+        {"concept": "exception", "case_id": "older", "disposition": "reviewed"}
+    ]
+    assert result["unexplained_new_disagreements"] == [
+        {"concept": "exception", "case_id": "younger"}
+    ]
+    assert result["blockers"] == ["unexplained_regression"]
+
+
+def test_suite_scope_follows_transitive_imports_and_companion_fixtures(
+    tmp_path, monkeypatch
+):
+    files = {
+        "us/regulations/root.yaml": "imports: [us:regulations/middle]",
+        "us/regulations/middle.yaml": "imports: [us-vt:policies/leaf#part]",
+        "us-vt/policies/leaf.yaml": """
+module:
+  source_verification:
+    corpus_citation_paths: [legacy]
+""",
+    }
+    monkeypatch.setattr(
+        "pr_oracle_validation.read_at", lambda _repo, _revision, path: files.get(path)
+    )
+    paths, legacy = suite_sources(tmp_path, "candidate", ["us/regulations/root.yaml"])
+    assert paths == set(files) | {
+        name.removesuffix(".yaml") + ".test.yaml" for name in files
+    }
+    assert legacy

@@ -44,20 +44,27 @@ pre-consolidation layout; only file locations changed.
 
 ## PR oracle validation
 
-The **PR oracle validation** check runs the live SNAP ABAWD case grid when a
-PR touches 7 CFR 273.24, its 273.7 import, the grid's companion fixture, or
-the check itself. It compares the PR head with its merge base against the
-same PolicyEngine-US wheel and receipted Axiom engine. The pinned
-`axiom-oracles` checkout supplies the mappings and the simulation runner.
-The score compares person-level SNAP work-requirements eligibility.
-The ABAWD exception and work-requirements outputs are kept as diagnostics.
+The **PR oracle validation** workflow runs the live profiles registered in
+the `axiom-oracles` commit pinned by `.axiom/workflow-toolchain.toml`.
+On PR and merge queue events, it selects profiles using the affected registry,
+the changed files, and each profile's imported RuleSpec modules and fixtures.
+The first profile compares combined person-level SNAP work requirements.
 
-The job summary shows matching case/output pairs and new or resolved
-disagreements. The `pr-oracle-validation` artifact includes both engine
-reports, the paired summary, and the commit and runtime identities. A change
-to a case's inputs takes that case out of the before/after score. A PR
-outside this suite's scope reports `not_compared`. Execution errors fail
-the job. Numerical differences are reported for review.
+Both revisions use the same hash-locked PolicyEngine runtime and receipted
+Axiom engine. The engine comes from the workflow toolchain. The SNAP profile
+temporarily selects the legacy engine when both revisions still use plural
+citations in 7 CFR 273.24 or its imports. The toolchain engine rejects those
+fields. The job records this compatibility run until the signed sources are
+migrated. See [axiom-oracles #455](https://github.com/TheAxiomFoundation/axiom-oracles/issues/455).
+
+Each suite uploads both reports and a paired summary. A new disagreement
+fails unless a reviewed disposition matches its case and output. Missing
+pairs and changed inputs fail independently of regressions. Setup, baseline,
+and candidate execution failures have separate statuses. An out-of-scope
+change reports `not_compared`.
+
+Keep the workflow optional while it executes the candidate's copy of the
+comparison tool. A required gate needs a protected runner and workflow.
 
 ## Known gaps (ratcheted)
 
