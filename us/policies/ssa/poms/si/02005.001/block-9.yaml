@@ -1,0 +1,101 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Do the Federal SSI eligibility computation. If eligible for Federal SSI, the individual/couple is eligible for OSS.
+    If the excess income is less than the CM OSS payment level, the individual/couple is eligible for OSS.
+  source_verification:
+    corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+    source_sha256: c7df858ec8efdc5a6275763a94c7fc204357782f025e9d9f966b2653fa913662
+  proof_validation:
+    required: true
+inputs:
+  - name: eligible_for_federal_ssi
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: federal_ssi_ineligible_based_on_current_month_countable_income
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: current_month_countable_income
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: fbr
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: essential_person_increment
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: current_month_oss_payment_level
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: current_month_income_excess_over_federal_standard
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: POMS SI 02005.001, block-9, b.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: If ineligible for Federal SSI based on CM CI, the difference between CI and the FBR (plus any essential person increment) is the excess income.
+    versions:
+      - effective_from: '2026-10-01'
+        formula: |-
+          current_month_countable_income - (fbr + essential_person_increment)
+  - name: oss_eligible_under_current_month_income_test
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: POMS SI 02005.001, block-9, a.–c.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: Do the Federal SSI eligibility computation.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: If eligible for Federal SSI, the individual/couple is eligible for OSS.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: If ineligible for Federal SSI based on CM CI, the difference between CI and the FBR (plus any essential person increment) is the excess income.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: If the excess income is less than the CM OSS payment level, the individual/couple is eligible for OSS.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us/manual/ssa/poms/si/02005.001/block-9
+              excerpt: If the excess income is equal to the CM OSS payment level (this differs from the Federal eligibility test) or more than the CM OSS payment level, the individual/couple is not eligible for OSS.
+    versions:
+      - effective_from: '2026-10-01'
+        formula: |-
+          eligible_for_federal_ssi
+          or (
+            federal_ssi_ineligible_based_on_current_month_countable_income
+            and current_month_income_excess_over_federal_standard < current_month_oss_payment_level
+          )
