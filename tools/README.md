@@ -36,6 +36,38 @@ AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/build_program_artifacts.py           # writes dist/
 ```
 
+## Check the January 2026 Colorado SNAP direct output
+
+Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
+and its runtime input contract. The contract must map `snap_benefit_amount`
+to Colorado's `4.207.2#snap_allotment`, which can prorate the award. The
+[composed spec](../programs/us-co/snap/fy-2026.yaml) exposes `snap_benefit`
+using the monthly amount and marks eligibility incomplete.
+
+```bash
+python tools/program_inputs.py record inputs.json --artifact direct.json --contract contract.json
+python tools/program_inputs.py verify inputs.json --artifact direct.json --contract contract.json
+```
+
+Record once and retain that inventory independently. Verification recomputes
+it and fails on any byte difference. Supply the same optional files both times
+with `--compiler BINARY`, `--options ARGV.json` (an array of strings) and
+repeatable `--generated LABEL=PATH`. The inventory stores their SHA-256
+digests and labels. Omitted files have unknown provenance.
+
+The inventory hashes the whole artifact and contract, including defaults,
+and indexes derived rules, parameters, relations and input slots. Separately,
+it follows all imports from the Colorado FY 2026 root in this checkout
+(or `--root`). It hashes companion tests, matching waiver entries, the full
+waiver ledger, both toolchain files and same-stem encoding manifests
+across all three layouts.
+A missing companion has a null digest. Manifest records retain their own
+release claims and byte matches separately from repository validation pins.
+
+A match establishes byte identity. Build origin, admission and direct
+eligibility completeness remain unknown. This tool never recompiles, evaluates,
+checks signatures, runs the companions or changes release selection.
+
 # Engine root load
 
 The `engine-root-load` workflow asks the question issue #1354 showed nothing
