@@ -1,0 +1,125 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+    source_sha256: dd4395d74431bd2b1979986c0c63d1262bacd4780a76bd851e2a5643090b08fa
+  summary: |-
+    Any monies excluded by the provisions of N.J.A.C. 10:87-4.8 shall retain the resource exclusion for an unlimited period of time, so long as such monies are kept in a separate account and not commingled in an account with nonexcluded funds.
+    The resources of students and self-employed persons that are excluded as provided in N.J.A.C. 10:87-4.8(a)15 and are commingled in an account with nonexcluded funds shall retain their exclusion for the period of time over which they have been prorated as income.
+    All other excluded monies that are commingled in an account with nonexcluded funds shall retain their exclusion for six months from the date they are commingled.
+inputs:
+  - name: monies_excluded_under_section_10_87_4_8
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: monies_kept_in_separate_account
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: monies_commingled_with_nonexcluded_funds
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: student_or_self_employed_resources_excluded_under_section_10_87_4_8_a_15
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: within_income_proration_period
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: months_since_commingling
+    entity: Asset
+    dtype: Decimal
+    period: Month
+rules:
+  - name: commingled_exclusion_months
+    kind: parameter
+    dtype: Integer
+    source: N.J.A.C. 10:87-4.9(b)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: retain their exclusion for six months from the date they are commingled.
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          6
+  - name: resource_exclusion_retained
+    kind: derived
+    entity: Asset
+    dtype: Judgment
+    period: Month
+    source: N.J.A.C. 10:87-4.9(a)-(b)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: so long as such monies are kept in a separate account and not commingled in an account with nonexcluded funds.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: shall retain their exclusion for the period of time over which they have been prorated as income.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: All other excluded monies that are commingled in an account with nonexcluded funds shall retain their exclusion for six months from the date they are commingled.
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          monies_excluded_under_section_10_87_4_8
+          and (
+            (
+              monies_kept_in_separate_account
+              and not monies_commingled_with_nonexcluded_funds
+            )
+            or (
+              monies_commingled_with_nonexcluded_funds
+              and (
+                (
+                  student_or_self_employed_resources_excluded_under_section_10_87_4_8_a_15
+                  and within_income_proration_period
+                )
+                or (
+                  not student_or_self_employed_resources_excluded_under_section_10_87_4_8_a_15
+                  and months_since_commingling < commingled_exclusion_months
+                )
+              )
+            )
+          )
+  - name: all_commingled_account_funds_counted
+    kind: derived
+    entity: Asset
+    dtype: Judgment
+    period: Month
+    source: N.J.A.C. 10:87-4.9(b)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: After six months from the date of commingling, all funds in the commingled account shall be counted as a resource.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-nj/regulation/njac-10-87/10-87-4.9
+              excerpt: The resources of students and self-employed persons that are excluded as provided in N.J.A.C. 10:87-4.8(a)15
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          monies_commingled_with_nonexcluded_funds
+          and not student_or_self_employed_resources_excluded_under_section_10_87_4_8_a_15
+          and months_since_commingling >= commingled_exclusion_months
