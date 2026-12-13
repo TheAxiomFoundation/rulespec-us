@@ -73,10 +73,13 @@ def test_transitive_substitution(tmp_path, monkeypatch, candidate):
     imports = {target: {ref.partition("#")[0] for ref in row["imports"]}
                for target, row in modules.items()}
     assert set().union(*imports.values()) | {inventory.ROOT} == modules.keys()
-    indirect = min(modules.keys() - imports[inventory.ROOT] - {inventory.ROOT})
+    others = modules.keys() - {inventory.ROOT}
+    indirect = min(others - imports[inventory.ROOT] or others)
     for row in modules.values():
         companion = ROOT / row["test"]
-        assert row["sha256"] == inventory.digest((ROOT / row["path"]).read_bytes())
+        raw = (ROOT / row["path"]).read_bytes()
+        assert row["sha256"] == inventory.digest(raw)
+        assert row["imports"] == (yaml.safe_load(raw).get("imports") or [])
         assert row["test_sha256"] == (
             inventory.digest(companion.read_bytes()) if companion.exists() else None)
     assert candidate["admission"] is None
@@ -182,8 +185,13 @@ def test_deletion_entries_match_nothing(tmp_path):
         assert record["module_match"] is False and record["test_match"] is False
 
 
-def test_matches_agree_with_the_repository_path_rule(candidate):
+def test_records_cover_every_manifest_and_agree_with_the_path_rule(candidate):
+    assert any(row["records"] for row in candidate["modules"].values())
     for row in candidate["modules"].values():
+        jurisdiction, local = row["path"].removesuffix(".yaml").split("/", 1)
+        places = [directory.format(jurisdiction) + local + ".json" for directory in LAYOUTS
+                  if "{}" in directory or jurisdiction == "us"]
+        assert row["records"].keys() == {path for path in places if (ROOT / path).exists()}
         for path, record in row["records"].items():
             base = ROOT if path.startswith(".axiom/") else ROOT / path.split("/", 1)[0]
             applied = {resolve_applied_path(base, entry["path"]): entry.get("sha256")
