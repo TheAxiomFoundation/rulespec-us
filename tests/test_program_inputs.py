@@ -1,4 +1,8 @@
-"""Exercise the real import closure without checking in compiled programs."""
+"""Exercise the real import closure without checking in compiled programs.
+
+Rule modules, manifests and waivers change often, so expected values come from
+the files themselves or from made-up fixtures.
+"""
 
 import hashlib
 import json
@@ -9,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_encoding_manifests import resolve_applied_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -53,21 +58,27 @@ def synthetic_contract():
 
 def test_composed_bridge_is_a_separate_unexecuted_route(candidate):
     spec = candidate["composed_alternative"]
+    raw = (ROOT / spec["spec"]).read_bytes()
+    source = yaml.safe_load(raw)
     assert spec["route"] == "composed" and spec["executed"] is False
-    assert spec["sha256"] == inventory.digest((ROOT / spec["spec"]).read_bytes())
-    assert spec["period"] == inventory.PERIOD
-    assert "snap_eligible" in spec["acknowledged_incomplete"]
-    assert "snap_benefit" in spec["outputs"] and "snap_allotment" not in spec["outputs"]
-    assert spec["snap_benefit_when_true"] == "snap_monthly_allotment"
+    assert spec["sha256"] == inventory.digest(raw)
+    for key in ("period", "outputs", "acknowledged_incomplete"):
+        assert spec[key] == source.get(key)
+    (bridge,) = [row for row in source["transformations"] if row["name"] == "snap_benefit"]
+    assert spec["snap_benefit_when_true"] == bridge["when_true"]
 
 
 def test_transitive_substitution(tmp_path, monkeypatch, candidate):
     modules = candidate["modules"]
-    parent = "us:statutes/7/2014/e/2"
-    rate = parent + "/B"
-    assert rate + "#snap_earned_income_deduction_rate" in modules[parent]["imports"]
-    assert modules[rate]["test_sha256"]
-    assert modules[inventory.ROOT]["records"]
+    imports = {target: {ref.partition("#")[0] for ref in row["imports"]}
+               for target, row in modules.items()}
+    assert set().union(*imports.values()) | {inventory.ROOT} == modules.keys()
+    indirect = min(modules.keys() - imports[inventory.ROOT] - {inventory.ROOT})
+    for row in modules.values():
+        companion = ROOT / row["test"]
+        assert row["sha256"] == inventory.digest((ROOT / row["path"]).read_bytes())
+        assert row["test_sha256"] == (
+            inventory.digest(companion.read_bytes()) if companion.exists() else None)
     assert candidate["admission"] is None
     assert candidate["workflow_toolchain_sha256"] == inventory.digest(
         (ROOT / ".axiom/workflow-toolchain.toml").read_bytes()
@@ -79,13 +90,12 @@ def test_transitive_substitution(tmp_path, monkeypatch, candidate):
     with pytest.raises(FileExistsError):
         inventory.record_or_verify("record", saved, candidate)
 
-    # Substitute another tracked module in memory, leaving the checkout untouched.
+    # Change an indirect import in memory, leaving the checkout untouched.
     read = Path.read_bytes
-    path = ROOT / modules[rate]["path"]
-    other = ROOT / modules[parent]["path"]
-    monkeypatch.setattr(Path, "read_bytes", lambda p: read(other if p == path else p))
+    path = ROOT / modules[indirect]["path"]
+    monkeypatch.setattr(Path, "read_bytes", lambda p: read(p) + (b"\n# changed\n" if p == path else b""))
     changed = inventory.source_candidate(ROOT)
-    assert changed["modules"][rate]["sha256"] != modules[rate]["sha256"]
+    assert changed["modules"][indirect]["sha256"] != modules[indirect]["sha256"]
     with pytest.raises(ValueError, match="inventory mismatch"):
         inventory.record_or_verify("verify", saved, changed)
 
@@ -159,11 +169,29 @@ def test_manifest_layouts_need_equal_hashes(tmp_path, jurisdiction, count):
             assert record["test_match"] is (test_hash == "test")
 
 
-def test_each_recorded_module_matches_a_manifest(candidate):
-    # A re-encoded module keeps its old manifest, so only one needs to match.
-    matches = {target: [record["module_match"] for record in row["records"].values()]
-               for target, row in candidate["modules"].items() if row["records"]}
-    assert matches and all(any(found) for found in matches.values()), matches
+def test_deletion_entries_match_nothing(tmp_path):
+    manifest = tmp_path / ".axiom/encoding-manifests/us/policies/x.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"applied_files": [
+        {"path": "us/policies/x.yaml", "deleted": True},
+        {"path": "us/policies/x.test.yaml", "deleted": True},
+    ]}))
+    for test_hash in ("test", None):
+        (record,) = inventory.manifest_records(
+            tmp_path, "us/policies/x.yaml", "us/policies/x.test.yaml", "module", test_hash).values()
+        assert record["module_match"] is False and record["test_match"] is False
+
+
+def test_matches_agree_with_the_repository_path_rule(candidate):
+    for row in candidate["modules"].values():
+        for path, record in row["records"].items():
+            base = ROOT if path.startswith(".axiom/") else ROOT / path.split("/", 1)[0]
+            applied = {resolve_applied_path(base, entry["path"]): entry.get("sha256")
+                       for entry in json.loads((ROOT / path).read_bytes())["applied_files"]}
+            assert record["module_match"] is (applied.get(ROOT / row["path"]) == row["sha256"])
+            assert record["test_match"] is (
+                row["test_sha256"] is not None
+                and applied.get(ROOT / row["test"]) == row["test_sha256"])
 
 
 def test_contract_distinguishes_absent_default_and_rejects_wrapper():

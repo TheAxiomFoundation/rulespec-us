@@ -71,7 +71,7 @@ def manifest_records(root, module, companion, module_hash, test_hash):
             name = entry["path"]
             if not path.startswith(prefix) or not name.startswith(("us/", "us-co/")):
                 name = jurisdiction + "/" + name
-            applied[name] = entry["sha256"]
+            applied[name] = entry.get("sha256")  # a deletion has no hash
         records[path] = {
             "sha256": digest(raw),
             "module_match": applied.get(module) == module_hash,
