@@ -59,8 +59,8 @@ The inventory hashes the whole artifact and contract, including defaults,
 and indexes derived rules, parameters, relations and input slots. Separately,
 it follows all imports from the Colorado FY 2026 root in this checkout
 (or `--root`). It hashes companion tests, matching waiver entries, the full
-waiver ledger, both toolchain files and same-stem encoding manifests
-across all three layouts.
+waiver ledger, both toolchain files and same-stem encoding manifests.
+Colorado modules have two manifest layouts and federal modules have three.
 A missing companion has a null digest. Manifest records retain their own
 release claims and byte matches separately from repository validation pins.
 

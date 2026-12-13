@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import tomllib
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -17,8 +18,16 @@ PERIOD = "2026-01"
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+def canonical(value, default=None):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False,
+                      default=default).encode()
+
+
+def iso_date(value):
+    # YAML loads an unquoted date as a date object. Hash its ISO text.
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError(f"unsupported waiver value {value!r}")
 
 
 def digest(data):
@@ -42,7 +51,8 @@ def local_file(root, name):
 
 
 def manifest_records(root, module, companion, module_hash, test_hash):
-    # Keep overlapping records, including stale ones, in all three layouts.
+    # Keep overlapping records, including stale ones, in every layout.
+    # Colorado modules have two layouts and federal modules have three.
     jurisdiction, local = module.removesuffix(".yaml").split("/", 1)
     prefix = ".axiom/encoding-manifests/"
     paths = [f"{jurisdiction}/{prefix}{local}.json", f"{prefix}{jurisdiction}/{local}.json"]
@@ -89,7 +99,7 @@ def source_candidate(root):
     root = root.resolve()
     ledger = local_file(root, "known-validation-gaps.yaml").read_bytes()
     pins = local_file(root, ".axiom/toolchain.toml").read_bytes()
-    local_file(root, ".axiom/workflow-toolchain.toml")
+    workflow = local_file(root, ".axiom/workflow-toolchain.toml")
     validation = tomllib.loads(pins.decode())["toolchain"]
     if digest(ledger) != validation["validation_waiver_set_sha256"]:
         raise ValueError("waiver ledger does not match validation pin")
@@ -118,7 +128,7 @@ def source_candidate(root):
         modules[target] = {
             "path": path, "sha256": module_hash, "imports": refs,
             "test": test, "test_sha256": test_hash,
-            "waiver_sha256": digest(canonical(waiver)) if waiver is not None else None,
+            "waiver_sha256": digest(canonical(waiver, iso_date)) if waiver is not None else None,
             "records": manifest_records(root, path, test, module_hash, test_hash),
         }
     if OUTPUT.partition("#")[0] not in modules:
@@ -127,7 +137,7 @@ def source_candidate(root):
         "root": ROOT, "modules": modules, "validation": validation,
         "toolchain_sha256": digest(pins), "workflow_pins": validation_toolchain(root),
         # Preserve new artifact tool pins even before the builder exports them.
-        "workflow_toolchain_sha256": sha256_file(root / ".axiom/workflow-toolchain.toml"),
+        "workflow_toolchain_sha256": sha256_file(workflow),
         "admission": None, "signatures_checked": False,
         "composed_alternative": composed_alternative(root),
     }
