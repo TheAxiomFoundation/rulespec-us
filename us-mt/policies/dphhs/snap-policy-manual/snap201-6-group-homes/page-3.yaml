@@ -1,0 +1,133 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+    source_sha256: 3f74f7456ec5ea8957d661d46ee58fe2ee310928c7053d32fd7beb1393422efe
+  summary: |-
+    a. Any identifiable medical expenses (this amount allowed as a medical deduction); b. Any amount returned to the resident for personal use; c. 20% (.2) of the portion of earnings that are applied to the room expenses; and, d. The maximum SNAP allotment for the number of persons in the household.
+    Households residing in a group home are not entitled to the Standard Utility Allowance (SUA).
+    However, if telephone charges are separately identifiable from other charges, the resident may claim the expense as a shelter cost.
+  # Branch inventory:
+  # a: ENCODE medical deduction.
+  # b: ENCODE documentary named amount; no operation is stated in this fragment.
+  # c: ENCODE percentage computation.
+  # d: ENCODE documentary named allotment; no value or operation is stated here.
+  # The missing list introduction is not reconstructed.
+inputs:
+  - name: has_identifiable_medical_expenses
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: medical_expenses
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: earnings_applied_to_room_expenses
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: telephone_charges_separately_identifiable
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: telephone_charges
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: room_earnings_percentage
+    kind: parameter
+    dtype: Rate
+    source: Montana SNAP Policy Manual 201-6, page 3, item c.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+              excerpt: "20% (.2) of the portion of earnings that are applied to the room expenses"
+    versions:
+      - effective_from: '2022-07-20'
+        formula: |-
+          0.2
+  - name: identifiable_medical_expense_deduction
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Montana SNAP Policy Manual 201-6, page 3, item a.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+              excerpt: "Any identifiable medical expenses (this amount allowed as a medical deduction)"
+    versions:
+      - effective_from: '2022-07-20'
+        formula: |-
+          if has_identifiable_medical_expenses: medical_expenses else: 0
+  - name: room_earnings_percentage_amount
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Montana SNAP Policy Manual 201-6, page 3, item c; items b and d name amounts without stating their operation.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+              excerpt: "20% (.2) of the portion of earnings that are applied to the room expenses"
+    versions:
+      - effective_from: '2022-07-20'
+        formula: |-
+          room_earnings_percentage * earnings_applied_to_room_expenses
+  - name: group_home_standard_utility_allowance_entitlement
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Montana SNAP Policy Manual 201-6, page 3, UTILITIY DEDUCTION.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+              excerpt: "Households residing in a group home are not entitled to the Standard Utility Allowance (SUA)."
+    versions:
+      - effective_from: '2022-07-20'
+        formula: |-
+          false
+  - name: group_home_telephone_shelter_cost
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Montana SNAP Policy Manual 201-6, page 3, UTILITIY DEDUCTION, telephone exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mt/manual/dphhs/snap-policy-manual/snap201-6-group-homes/page-3
+              excerpt: "if telephone charges are separately identifiable from other charges, the resident may claim the expense as a shelter cost."
+    versions:
+      - effective_from: '2022-07-20'
+        formula: |-
+          if telephone_charges_separately_identifiable: telephone_charges else: 0

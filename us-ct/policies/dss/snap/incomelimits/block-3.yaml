@@ -1,0 +1,149 @@
+format: rulespec/v1
+module:
+  summary: |-
+    The total of all non-excluded gross income of all EDG members must not be greater than the gross income limit for that EDG size unless :
+    the EDG is RCE ; or
+    an EDG member is elderly or disabled .
+    Exception: The gross income limit applies if the only elderly or disabled member is ineligible .
+    When the EDG’s circumstances change and they become entitled to a different income limit, apply the new income limit whenever the EDG’s eligibility, benefit level, or benefit period changes, whichever occurs first.
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+    source_sha256: d5da0c4bf879a2af52cd3171a276b593d8349e761d3d4f47122a69c9ccfe7faf
+  proof_validation:
+    required: true
+inputs:
+  - name: non_excluded_gross_income
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: gross_income_limit_for_edg_size
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: edg_is_rce
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_has_elderly_or_disabled_member
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: only_elderly_or_disabled_member_is_ineligible
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: circumstances_changed
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: entitled_to_different_income_limit
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: eligibility_changes_at_first_change
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: benefit_level_changes_at_first_change
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: benefit_period_changes_at_first_change
+    entity: Household
+    dtype: Boolean
+    period: Day
+rules:
+  - name: edg_members
+    kind: data_relation
+    data_relation:
+      predicate: edg_members
+      arity: 2
+      arguments: [Person, Household]
+  - name: total_non_excluded_gross_income
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Income Limits, gross-income total.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: The total of all non-excluded gross income of all EDG members
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          sum(edg_members.non_excluded_gross_income)
+  - name: gross_income_requirement_satisfied
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Income Limits, gross-income requirement and exceptions.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: must not be greater than the gross income limit for that EDG size unless
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: the EDG is RCE
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: an EDG member is elderly or disabled
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: The gross income limit applies if the only elderly or disabled member is ineligible .
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          total_non_excluded_gross_income <= gross_income_limit_for_edg_size
+          or edg_is_rce
+          or (
+            edg_has_elderly_or_disabled_member
+            and not only_elderly_or_disabled_member_is_ineligible
+          )
+  - name: new_income_limit_applies
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Connecticut SNAP Policy Manual, Income Limits, changed-circumstances timing.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: When the EDG’s circumstances change and they become entitled to a different income limit
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/incomelimits/block-3
+              excerpt: whenever the EDG’s eligibility, benefit level, or benefit period changes, whichever occurs first.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          circumstances_changed
+          and entitled_to_different_income_limit
+          and (
+            eligibility_changes_at_first_change
+            or benefit_level_changes_at_first_change
+            or benefit_period_changes_at_first_change
+          )

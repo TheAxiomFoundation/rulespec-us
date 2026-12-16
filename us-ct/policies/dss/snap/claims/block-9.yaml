@@ -1,0 +1,183 @@
+format: rulespec/v1
+module:
+  summary: |-
+    DSS can end a claim and write it off for any of the following reasons:
+    The claim has a balance of $25 or less , and a payment hasn’t been received in the last 90 days or more.
+    There has not been a payment on the claim for 3 years or more, unless DAS plans to pursue the collection through TOP .
+    DSS finds the claim is invalid. Claims found invalid are discharged and shown as a balance adjustment.
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+    source_sha256: 7fa4c5df133bbe9599c3fd17aa3f1f8331dfce28842854b3d9c947f781d26984
+  proof_validation:
+    required: true
+# Branch inventory: no printed operative list markers.
+# (e)(8)(i)-(ii) is the introductory federal citation, not separate manual branches.
+# All seven unnumbered grounds and the invalid-claim disposition are encoded.
+inputs:
+  - name: all_adult_edg_members_deceased
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+  - name: dss_or_das_determines_pursuit_not_cost_effective
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+  - name: claim_balance
+    entity: SnapClaim
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: days_without_payment
+    entity: SnapClaim
+    dtype: Integer
+    period: Month
+  - name: years_without_payment
+    entity: SnapClaim
+    dtype: Decimal
+    period: Month
+  - name: fair_hearing_finds_no_overpayment
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+  - name: edg_cannot_be_located
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+  - name: das_plans_top_collection
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+  - name: dss_finds_claim_invalid
+    entity: SnapClaim
+    dtype: Boolean
+    period: Month
+rules:
+  - name: small_claim_balance_limit
+    kind: parameter
+    dtype: Money
+    unit: USD
+    source: Connecticut SNAP Policy Manual, Claims, small-balance write-off ground
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "The claim has a balance of $25 or less"
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          25
+  - name: small_claim_payment_inactivity_days
+    kind: parameter
+    dtype: Integer
+    source: Connecticut SNAP Policy Manual, Claims, small-balance write-off ground
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "a payment hasn’t been received in the last 90 days or more."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          90
+  - name: long_term_payment_inactivity_years
+    kind: parameter
+    dtype: Integer
+    source: Connecticut SNAP Policy Manual, Claims, three-year write-off ground
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "There has not been a payment on the claim for 3 years or more"
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          3
+  - name: claim_may_be_ended_and_written_off
+    kind: derived
+    entity: SnapClaim
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Claims, write-off chapeau and all seven grounds
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "DSS can end a claim and write it off for any of the following reasons:"
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "All adult EDG members are deceased."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "DSS or DAS determines it is not cost effective to pursue the claim."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "The claim has a balance of $25 or less , and a payment hasn’t been received in the last 90 days or more."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "A fair hearing finds no overpayment exists."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "The EDG cannot be located."
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "There has not been a payment on the claim for 3 years or more, unless DAS plans to pursue the collection through TOP ."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "DSS finds the claim is invalid."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          all_adult_edg_members_deceased
+          or dss_or_das_determines_pursuit_not_cost_effective
+          or (claim_balance <= small_claim_balance_limit
+              and days_without_payment >= small_claim_payment_inactivity_days)
+          or fair_hearing_finds_no_overpayment
+          or edg_cannot_be_located
+          or (years_without_payment >= long_term_payment_inactivity_years
+              and not das_plans_top_collection)
+          or dss_finds_claim_invalid
+  - name: invalid_claim_discharge_balance_reduction
+    kind: derived
+    entity: SnapClaim
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Claims, invalid-claim discharge and balance adjustment
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/claims/block-9
+              excerpt: "Claims found invalid are discharged and shown as a balance adjustment."
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if dss_finds_claim_invalid: claim_balance else: 0

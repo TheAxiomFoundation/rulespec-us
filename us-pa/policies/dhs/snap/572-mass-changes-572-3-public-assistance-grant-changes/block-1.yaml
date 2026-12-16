@@ -1,0 +1,133 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+    source_sha256: a54dabd312d8b8e7ae02327f6bfb38456a8f16e3194806eda3046812e904431e
+  summary: |-
+    Public assistance grant changes include changes to the following:
+    Eligibility criteria
+    Benefit level
+    When an overall adjustment is made to TANF / GA grants, a household receiving TANF/GA and SNAP benefits must have the new grant amount applied to its SNAP budget.
+inputs:
+  - name: overall_tanf_ga_grant_adjustment
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: receives_tanf_ga
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: receives_snap
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: new_grant_amount
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: grant_amount_applied_to_snap_budget
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: grant_change_advance_notice_days
+    entity: Household
+    dtype: Integer
+    period: Month
+  - name: snap_change_made_in_grant_change_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: snap_change_made_no_later_than_month_following_grant_change
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: sufficient_advance_notice_days
+    kind: parameter
+    dtype: Integer
+    period: Day
+    source: Pennsylvania SNAP Handbook 572.3, advance notice
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+              excerpt: at least 30 days in advance
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          30
+  - name: grant_adjustment_applies
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 572.3, public assistance grant changes, eligibility criteria and benefit level
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+              excerpt: When an overall adjustment is made to TANF / GA grants, a household receiving TANF/GA and SNAP benefits
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          overall_tanf_ga_grant_adjustment
+          and receives_tanf_ga
+          and receives_snap
+  - name: new_grant_application_requirement_satisfied
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 572.3, application of the new grant amount
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+              excerpt: must have the new grant amount applied to its SNAP budget.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          not grant_adjustment_applies
+          or grant_amount_applied_to_snap_budget == new_grant_amount
+  - name: snap_change_timing_requirement_satisfied
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 572.3, timing with sufficient and insufficient advance notice
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+              excerpt: If the CAO is notified of the TANF/GA grant change at least 30 days in advance, SNAP benefits must be changed in the same month the grant change takes effect.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/572-mass-changes-572-3-public-assistance-grant-changes/block-1
+              excerpt: When the CAO is not given sufficient notice, the change must be made no later than the month following the month of the TANF/GA grant change.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          not grant_adjustment_applies
+          or (
+            (grant_change_advance_notice_days >= sufficient_advance_notice_days
+             and snap_change_made_in_grant_change_month)
+            or (grant_change_advance_notice_days < sufficient_advance_notice_days
+                and snap_change_made_no_later_than_month_following_grant_change)
+          )

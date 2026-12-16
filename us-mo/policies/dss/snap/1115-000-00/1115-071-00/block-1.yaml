@@ -1,0 +1,223 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Count all earned or unearned income of the disqualified member in its entirety to the remaining household members.
+    The entire household’s allowable expenses (including expenses of the disqualified member) continue to apply to the remaining household members.
+    Ensure no household’s benefit increases as a direct result of excluding disqualified household members.
+  source_verification:
+    corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+    source_sha256: 6a5fbff18a67caeebdde591b72f0ec30bb457dec97bd6f7b2ffd3bde9ec4299b
+  proof_validation:
+    required: true
+inputs:
+  - name: disqualified_for_ipv
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: disqualified_for_work_registration_sanction
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: disqualified_as_fleeing_felon
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: disqualified_as_probation_or_parole_violator
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: disqualified_for_drug_felony_conviction
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: earned_income
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: unearned_income
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: household_member_count_before_exclusion
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: covered_disqualified_member_count
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: entire_household_earned_income_deduction
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: entire_household_allowable_medical_expenses
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: entire_household_allowable_dependent_care_expenses
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: entire_household_child_support_exclusion
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: entire_household_allowable_excess_shelter_expenses
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: covered_disqualified_elderly_disabled_member_count
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: remaining_elderly_disabled_member_count
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: allotment_after_member_exclusion
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: allotment_without_member_exclusion
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: covered_member_disqualification
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, opening disqualification list
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: |-
+                During the time a household member is disqualified for:
+
+                an Intentional Program Violation (IPV)
+
+                any work registration sanction
+
+                being a fleeing felon, probation or parole violator, or
+
+                conviction of a drug felony
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          disqualified_for_ipv
+          or disqualified_for_work_registration_sanction
+          or disqualified_as_fleeing_felon
+          or disqualified_as_probation_or_parole_violator
+          or disqualified_for_drug_felony_conviction
+  - name: income_counted_to_remaining_members
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, INCOME and opening chapeau
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: Count all earned or unearned income of the disqualified member in its entirety to the remaining household members.
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          if covered_member_disqualification: earned_income + unearned_income else: 0
+  - name: household_size_for_allotment_and_net_income_standard
+    kind: derived
+    entity: Household
+    dtype: Count
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, ELIGIBILITY AND BENEFIT LEVEL
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: 'Do not include the disqualified member when determining the household’s size for purposes of: assigning a benefit amount to the household, or for purposes of comparing the household’s net monthly income with the income eligibility standards.'
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          household_member_count_before_exclusion - covered_disqualified_member_count
+  - name: allowable_expenses_for_remaining_members
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, DEDUCTIBLE EXPENSES
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: The entire household’s allowable expenses (including expenses of the disqualified member) continue to apply to the remaining household members. Expenses include the earned income deduction, medical, dependent care, child support exclusion and excess shelter.
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          entire_household_earned_income_deduction
+          + entire_household_allowable_medical_expenses
+          + entire_household_allowable_dependent_care_expenses
+          + entire_household_child_support_exclusion
+          + entire_household_allowable_excess_shelter_expenses
+  - name: both_income_tests_required_by_disqualification
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, ELIGIBILITY AND BENEFIT LEVEL, NOTE
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: 'NOTE: If the disqualified person is the only elderly/disabled person in the household, both the gross and net income tests apply.'
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          covered_disqualified_elderly_disabled_member_count > 0
+          and remaining_elderly_disabled_member_count == 0
+  - name: allotment_with_disqualification_increase_limit
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Missouri SNAP Manual 1115.071.00, final benefit limitation
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mo/manual/dss/snap/1115-000-00/1115-071-00/block-1
+              excerpt: Ensure no household’s benefit increases as a direct result of excluding disqualified household members.
+    versions:
+      - effective_from: '2013-03-15'
+        formula: |-
+          min(max(0, allotment_after_member_exclusion), allotment_without_member_exclusion)
