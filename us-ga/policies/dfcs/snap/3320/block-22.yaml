@@ -1,0 +1,191 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Any alien in a SNAP-eligible alien group with a military connection is eligible for SNAP benefits without a waiting period.
+    A surviving spouse continues to meet eligibility criteria if the veteran or alien on active duty dies, and the spouse has not remarried.
+  source_verification:
+    corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+    source_sha256: 37cd622f8eb22fe4706fefd8bb1ba9a362cd40200bc4307bfbb0ef0988ec65d6
+  proof_validation:
+    required: true
+imports:
+  - us-ga:policies/dfcs/snap/3320/block-16#snap_eligible_alien_group
+inputs:
+  - name: lawfully_residing_in_a_state
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: on_active_military_duty
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: military_service_is_national_guard
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: relationship_to_veteran
+    entity: Person
+    dtype: String
+    period: Month
+  - name: veteran_discharge_character
+    entity: Person
+    dtype: String
+    period: Month
+  - name: veteran_discharge_because_of_immigration_status
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: is_surviving_spouse
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: has_remarried
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: deceased_spouse_was_veteran
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: deceased_spouse_was_alien_on_active_duty_excluding_national_guard
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: marriage_lasted_at_least_one_year
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: child_was_born_during_or_before_the_marriage
+    entity: Person
+    dtype: Boolean
+    period: Month
+rules:
+  - name: active_duty_military_connection
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Georgia SNAP Policy Manual 3320, block-22, active-duty criterion
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: An individual who is lawfully residing in a State and is on active duty in the military (excluding National Guard)
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          lawfully_residing_in_a_state
+          and on_active_military_duty
+          and not military_service_is_national_guard
+  - name: veteran_family_military_connection
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Georgia SNAP Policy Manual 3320, block-22, veteran criterion
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: An honorably discharged veteran whose discharge is not because of immigration status (includes spouse, surviving spouse if not married, and unmarried dependent children).
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: A discharge “Under Honorable Conditions”, which is not the same as an honorable discharge, does not meet this requirement.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          (
+            relationship_to_veteran == "veteran"
+            or relationship_to_veteran == "spouse"
+            or relationship_to_veteran == "unmarried dependent child"
+          )
+          and veteran_discharge_character == "Honorable"
+          and not veteran_discharge_because_of_immigration_status
+  - name: surviving_spouse_military_connection
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Georgia SNAP Policy Manual 3320, block-22, surviving-spouse continuation
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: A surviving spouse continues to meet eligibility criteria if the veteran or alien on active duty dies, and the spouse has not remarried.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: The marriage must have lasted for one year or for any period if a child was born during or before the marriage.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: An honorably discharged veteran whose discharge is not because of immigration status (includes spouse, surviving spouse if not married, and unmarried dependent children).
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: A discharge “Under Honorable Conditions”, which is not the same as an honorable discharge, does not meet this requirement.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          is_surviving_spouse
+          and not has_remarried
+          and (
+            deceased_spouse_was_alien_on_active_duty_excluding_national_guard
+            or (
+              deceased_spouse_was_veteran
+              and veteran_discharge_character == "Honorable"
+              and not veteran_discharge_because_of_immigration_status
+            )
+          )
+          and (
+            marriage_lasted_at_least_one_year
+            or child_was_born_during_or_before_the_marriage
+          )
+  - name: snap_eligible_alien_military_connection
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Georgia SNAP Policy Manual 3320, block-22, military-connection definition and waiting-period exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: "A SNAP-eligible alien who meets one of the following criteria is considered to have a military connection:"
+          - path: versions[0].formula
+            kind: predicate
+            source:
+              corpus_citation_path: us-ga/manual/dfcs/snap/3320/block-22
+              excerpt: Any alien in a SNAP-eligible alien group with a military connection is eligible for SNAP benefits without a waiting period.
+          - path: versions[0].formula
+            kind: import
+            import:
+              target: us-ga:policies/dfcs/snap/3320/block-16#snap_eligible_alien_group
+              output: snap_eligible_alien_group
+              hash: sha256:5f35557b1a30af7020f7c3be080222bab07a4bdb74f42e54f18d6e970716289c
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          snap_eligible_alien_group
+          and (
+            active_duty_military_connection
+            or veteran_family_military_connection
+            or surviving_spouse_military_connection
+          )
