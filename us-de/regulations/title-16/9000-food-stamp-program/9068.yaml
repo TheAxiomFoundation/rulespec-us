@@ -1,0 +1,101 @@
+format: rulespec/v1
+module:
+  summary: |-
+    DSS approves eligible households for a defined number of months called a certification period.
+    The certification period is the period of time that DSS determines a household is eligible to receive benefits.
+    At the end of the certification period, entitlement to food benefits expires.
+    The first month for which the household is eligible to participate starts the first month of the certification period.
+    DSS will assign certification periods according to each household’s circumstances.
+    The certification periods for all households shall not exceed 12 months, except households listed in DSSM 9068.2.
+  source_verification:
+    corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9068
+    source_sha256: 14520bc38a876ff6d28da0c23adda3a141d92b842ff033663e1da77ffdc79e8a
+  proof_validation:
+    required: true
+inputs:
+  - name: certification_period_has_ended
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: new_application_completed
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: household_interviewed
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: all_necessary_verifications_provided
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: household_listed_in_dssm_9068_2
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: assigned_certification_period_months
+    entity: Household
+    dtype: Count
+    period: Month
+rules:
+  - name: ordinary_maximum_certification_months
+    kind: parameter
+    dtype: Count
+    source: DSSM 9068, certification-period limit
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9068
+              excerpt: The certification periods for all households shall not exceed 12 months, except households listed in DSSM 9068.2.
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          12
+  - name: ordinary_certification_duration_limit_satisfied
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: DSSM 9068, certification-period limit and listed-household exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9068
+              excerpt: The certification periods for all households shall not exceed 12 months, except households listed in DSSM 9068.2.
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          household_listed_in_dssm_9068_2
+          or assigned_certification_period_months <= ordinary_maximum_certification_months
+  - name: further_issuance_barred_pending_renewal_steps
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: DSSM 9068, expiration and prerequisites to further issuance
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9068
+              excerpt: At the end of the certification period, entitlement to food benefits expires.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9068
+              excerpt: DSS will not issue any further food benefits until the household completes a new application, is interviewed and provides all necessary verifications.
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          certification_period_has_ended
+          and not (new_application_completed
+          and household_interviewed
+          and all_necessary_verifications_provided)

@@ -1,0 +1,132 @@
+format: rulespec/v1
+module:
+  summary: |-
+    [273.2(i)] The following households are entitled to expedited service:
+  source_verification:
+    corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+    source_sha256: e12409cfaa78f5c9168cabfa3ef6c918f9883e48b65ddc4af55d0de1c5b7d527
+  proof_validation:
+    required: true
+inputs:
+  - name: monthly_gross_income
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: liquid_resources_under_section_9059_h
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: household_is_migrant_or_seasonal_farmworker
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: household_is_destitute_under_section_9067
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: monthly_rent_or_mortgage
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: monthly_utilities_including_applicable_sua_under_section_9060
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: low_income_expedited_service_income_threshold
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: DSSM 9041, item 1
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'Households with less than $150 in monthly gross income, provided their liquid resources (i.e., cash on hand, checking or savings accounts, savings certificates and lump sum payments) as specified in DSSM 9059(H) do not exceed $100;'
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          150
+  - name: low_income_expedited_service_liquid_resource_limit
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: DSSM 9041, item 1
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'Households with less than $150 in monthly gross income, provided their liquid resources (i.e., cash on hand, checking or savings accounts, savings certificates and lump sum payments) as specified in DSSM 9059(H) do not exceed $100;'
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          100
+  - name: destitute_farmworker_expedited_service_liquid_resource_limit
+    kind: parameter
+    dtype: Money
+    unit: USD
+    period: Month
+    source: DSSM 9041, item 2
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'Migrant or seasonal farmworker households who are destitute as defined in DSSM 9067 provided their liquid resources (i.e., cash on hand, checking or savings accounts, savings certificates, and lump sum payments) as specified in DSSM 9059 (H) do not exceed $100;'
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          100
+  - name: expedited_service_entitlement
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: DSSM 9041, chapeau and items 1–3
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: predicate
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'The following households are entitled to expedited service:'
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'Households with less than $150 in monthly gross income, provided their liquid resources (i.e., cash on hand, checking or savings accounts, savings certificates and lump sum payments) as specified in DSSM 9059(H) do not exceed $100;'
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: 'Migrant or seasonal farmworker households who are destitute as defined in DSSM 9067 provided their liquid resources (i.e., cash on hand, checking or savings accounts, savings certificates, and lump sum payments) as specified in DSSM 9059 (H) do not exceed $100;'
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041
+              excerpt: "Households whose combined monthly gross income and liquid resources are less than the household's monthly rent or mortgage, and utilities, (including entitlement to a SUA, as appropriate, under DSSM 9060)."
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          (monthly_gross_income < low_income_expedited_service_income_threshold
+          and liquid_resources_under_section_9059_h <= low_income_expedited_service_liquid_resource_limit)
+          or (household_is_migrant_or_seasonal_farmworker
+          and household_is_destitute_under_section_9067
+          and liquid_resources_under_section_9059_h <= destitute_farmworker_expedited_service_liquid_resource_limit)
+          or (monthly_gross_income + liquid_resources_under_section_9059_h
+          < monthly_rent_or_mortgage + monthly_utilities_including_applicable_sua_under_section_9060)
