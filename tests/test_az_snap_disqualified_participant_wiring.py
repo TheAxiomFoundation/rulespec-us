@@ -15,20 +15,24 @@ was eligible for the one-person maximum. The spec now also requires
 
     az_participant_counts_toward_budgetary_unit (Person)
         := snap_member_eligible and not <the Arizona exclusion>
+    az_counted_participant_of_budgetary_unit (relation)
+        := the state-plan member_of_household rows whose person passes
+           the rule above
     az_budgetary_unit_has_counted_participant (Household)
-        := count_where(member_of_household, az_participant_counts_toward_budgetary_unit) > 0
+        := count_where(az_counted_participants,
+                       az_participant_counts_toward_budgetary_unit) > 0
 
-Transformation relations are bare identifiers, so the Household count runs
-over the program's own ``member_of_household`` relation, as the Alabama,
-Florida and Georgia SNAP specs do. The join keeps the federal test over the
-state-plan relation as well, so a request that populates only one of the two
-member relations fails closed.
+The derived relation reads the same state-plan ``member_of_household`` as the
+federal test, so callers supply no new relation. The count applies the
+predicate again, so rows a caller supplies for the derived relation cannot add
+anyone.
 
 The static contracts pin the spec and the rules it relies on. The executable
 contracts compose the program with axiom-compose, compile it with
-axiom-rules-engine and run it. They need both tools and skip without them,
-unless ``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (set by the program-artifacts
-workflow, which installs both), in which case a missing tool fails.
+axiom-rules-engine and run whole households through ``snap_eligible`` and
+``snap_benefit``. They need both tools and skip without them, unless
+``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (set by the program-artifacts workflow,
+which installs both), in which case a missing tool fails.
 """
 
 from __future__ import annotations
@@ -48,16 +52,23 @@ DQ_SCOPE = (
     "policies/des/faa5/disqualified-na-participant-s-effect-on-the-na/"
     "disqualified-participant-effect-on-na-benefit-amount"
 )
-DQ_ID = f"us-az:{DQ_SCOPE}"
 DQ_MODULE = ROOT / "us-az" / f"{DQ_SCOPE}.yaml"
 SPC_ID = "us:policies/usda/snap/state-plan-composition"
 SPC_MODULE = ROOT / "us/policies/usda/snap/state-plan-composition.yaml"
 EXCLUSION = "disqualified_participant_excluded_from_budgetary_unit_size_and_benefit_level"
 MEMBER = "az_participant_counts_toward_budgetary_unit"
+ROSTER = "az_counted_participant_of_budgetary_unit"
+ROSTER_ALIAS = "az_counted_participants"
 COUNT = "az_budgetary_unit_has_counted_participant"
-PROGRAM_RELATION = "member_of_household"
 STATE_PLAN_RELATION = f"{SPC_ID}#relation.member_of_household"
-STATUTE_RELATION = "us:statutes/7/2012/j#relation.member_of_household"
+# The membership relations a caller populates for the Arizona program.
+MEMBERSHIP_RELATIONS = (
+    "us:statutes/7/2012/j#relation.member_of_household",
+    STATE_PLAN_RELATION,
+    "us-az:policies/des/faa5/na-categorical-eligibility/basic-categorical-eligibility"
+    "#relation.member_of_budgetary_unit",
+)
+PROGRAM_INPUT = "axiom:us-az-snap#input"
 PERIOD = {"period_kind": "month", "start": "2026-09-01", "end": "2026-09-30"}
 INTERVAL = {"start": PERIOD["start"], "end": PERIOD["end"]}
 REQUIRE_EXECUTABLE = os.environ.get("AXIOM_REQUIRE_WIRING_EXECUTABLE") == "1"
@@ -88,9 +99,17 @@ def test_spec_counts_only_participants_the_arizona_exclusion_leaves_in() -> None
     assert _words(member["formula"]) == _words(f"snap_member_eligible and not {EXCLUSION}")
     assert (member["entity"], member["dtype"], member["period"]) == ("Person", "Judgment", "Month")
 
+    roster = bound[ROSTER]
+    assert roster["pattern"] == "derived_relation"
+    assert roster["source_relation"] == STATE_PLAN_RELATION
+    assert (roster["member_relation"], roster["predicate"]) == (ROSTER_ALIAS, MEMBER)
+    assert (roster["arity"], roster["entity"], roster["slot_entities"]) == (2, "Household", ["Person", "Household"])
+
     count = bound[COUNT]
     assert count["pattern"] == "any_related"
-    assert (count["relation"], count["condition"]) == (PROGRAM_RELATION, MEMBER)
+    # The predicate is applied again over the derived roster, so supplied
+    # roster rows cannot count a disqualified participant.
+    assert (count["relation"], count["condition"]) == (ROSTER_ALIAS, MEMBER)
     assert (count["entity"], count["period"]) == ("Household", "Month")
 
     join = bound["na_budgetary_unit_is_eligible"]
@@ -120,6 +139,7 @@ def test_the_rules_it_relies_on_keep_their_shape() -> None:
     )
     household = state_plan["snap_household_member_eligible"]
     assert household["entity"] == "Household"
+    # The federal test reads the same relation the Arizona roster derives from.
     assert _words(household["versions"][-1]["formula"]) == _words(
         "count_where(member_of_household, snap_member_eligible) > 0"
     )
@@ -152,39 +172,41 @@ def _missing(reason: str) -> None:
     pytest.skip(reason)
 
 
-def _leaf_inputs(artifact: dict, root: str) -> dict[str, set[str]]:
-    """Leaf input name -> the modules whose rules read it, below ``root``."""
+def _leaf_inputs(program: dict, roots: list[str]) -> set[str]:
+    """Input slots the program reads below ``roots`` and the derived relations."""
     by_name: dict[str, list[dict]] = {}
-    for rule in artifact["program"]["derived"]:
+    for rule in program["derived"]:
         by_name.setdefault(rule["name"], []).append(rule)
-    owners: dict[str, set[str]] = {}
+    slots: set[str] = set()
     seen: set[str] = set()
-    pending = [root]
+    pending = list(roots)
 
-    def walk(node, module: str) -> None:
+    def walk(node) -> None:
         if isinstance(node, dict):
             if node.get("kind") == "derived":
                 pending.append(node["name"])
             elif node.get("kind") in ("input", "input_or_else"):
-                owners.setdefault(node["name"], set()).add(module)
+                slots.add(node["name"])
             for value in node.values():
-                walk(value, module)
+                walk(value)
         elif isinstance(node, list):
             for value in node:
-                walk(value, module)
+                walk(value)
 
+    for relation in program["relations"]:
+        walk(relation.get("derivation", {}).get("predicate"))
     while pending:
         name = pending.pop()
         if name in seen:
             continue
         seen.add(name)
         for rule in by_name.get(name, []):
-            walk(rule["expr"], rule.get("id", "").split("#", 1)[0])
-    return owners
+            walk(rule["expr"])
+    return slots
 
 
 @pytest.fixture(scope="module")
-def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, dict[str, set[str]]]:
+def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, dict[str, str], set[str]]:
     try:
         import axiom_compose as compose
     except ImportError:
@@ -195,11 +217,13 @@ def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, dict
     tmp_path = tmp_path_factory.mktemp("az-snap-dq")
     corpus = compose.load_corpus_from_roots([ROOT])
     program = compose.compose(compose.load_spec(SPEC), corpus)
-    module = tmp_path / "az-snap.rulespec.yaml"
+    module = tmp_path / "us-az-snap.rulespec.yaml"
     module.write_bytes(program.source)
-    artifact = tmp_path / "az-snap.compiled.json"
+    artifact = tmp_path / "us-az-snap.compiled.json"
+    # Names relative to cwd: given an absolute path under the checkout (an
+    # in-checkout --basetemp), the engine compiled without the transformations.
     result = subprocess.run(
-        [str(binary), "compile", "--program", str(module), "--output", str(artifact)],
+        [str(binary), "compile", "--program", module.name, "--output", artifact.name],
         capture_output=True,
         text=True,
         timeout=600,
@@ -207,15 +231,29 @@ def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, dict
         env=dict(os.environ, AXIOM_RULESPEC_REPO_ROOTS=str(ROOT)),
     )
     assert result.returncode == 0, result.stderr or result.stdout
-    owners = _leaf_inputs(json.loads(artifact.read_text()), MEMBER)
-    assert all(owners.values()), "every leaf below the member rule belongs to a module"
-    return binary, artifact, owners
+    compiled_program = json.loads(artifact.read_text())["program"]
+    relations = {relation["name"]: relation for relation in compiled_program["relations"]}
+    assert set(MEMBERSHIP_RELATIONS) <= set(relations), "the program declares the caller membership relations"
+    assert relations.get(ROSTER, {}).get("derivation", {}).get("source_relation") == STATE_PLAN_RELATION, (
+        f"{ROSTER} must be derived from {STATE_PLAN_RELATION}"
+    )
+    outputs: dict[str, str] = {}
+    for name in ("snap_eligible", "snap_benefit", COUNT):
+        rules = [rule for rule in compiled_program["derived"] if rule["name"] == name]
+        assert len(rules) == 1, f"expected one compiled rule named {name}, found {len(rules)}"
+        outputs[name] = rules[0].get("id") or name
+    slots = _leaf_inputs(compiled_program, ["snap_eligible", "snap_benefit"])
+    return binary, artifact, outputs, slots
+
+
+def _bool(value: bool) -> dict:
+    return {"kind": "bool", "value": value}
 
 
 # A 40-year-old citizen who meets the 273.6 SSN, 273.7 work, 273.5 student and
-# 273.24 time-limit tests; every other leaf below the member rule is false.
+# 273.24 time-limit tests.
 ORDINARY_ADULT = {
-    "member_is_us_citizen": {"kind": "bool", "value": True},
+    "member_is_us_citizen": _bool(True),
     "member_age": {"kind": "integer", "value": 40},
     "student_age": {"kind": "decimal", "value": "40"},
     "federal_minimum_wage": {"kind": "decimal", "value": "7.25"},
@@ -229,49 +267,96 @@ ORDINARY_ADULT = {
     "student_paid_employment_hours_per_week": {"kind": "decimal", "value": "0"},
     "student_self_employment_hours_per_week": {"kind": "decimal", "value": "0"},
     "student_self_employment_weekly_earnings": {"kind": "decimal", "value": "0"},
-    "member_accepted_bona_fide_suitable_employment_offer_if_offered": {"kind": "bool", "value": True},
-    "member_participated_in_snap_et_if_assigned": {"kind": "bool", "value": True},
-    "member_participated_in_workfare_if_assigned": {"kind": "bool", "value": True},
-    "member_provided_employment_status_or_availability_information": {"kind": "bool", "value": True},
-    "member_registered_for_work_or_registered_by_state": {"kind": "bool", "value": True},
-    "member_reported_to_referred_suitable_employer_if_referred": {"kind": "bool", "value": True},
+    "member_accepted_bona_fide_suitable_employment_offer_if_offered": _bool(True),
+    "member_participated_in_snap_et_if_assigned": _bool(True),
+    "member_participated_in_workfare_if_assigned": _bool(True),
+    "member_provided_employment_status_or_availability_information": _bool(True),
+    "member_registered_for_work_or_registered_by_state": _bool(True),
+    "member_reported_to_referred_suitable_employer_if_referred": _bool(True),
 }
 
+# An Arizona budgetary unit budgeted as one person, with $500 of monthly
+# earnings and no other income, expenses or resources. September 2026
+# (FY 2026): net income 500 - 100 earned income deduction - 209 standard
+# deduction = 191; benefit 298 maximum - ceil(0.3 * 191) = 240.
+HOUSEHOLD = {
+    "household_lives_in_application_state": _bool(True),
+    "state_agency_rounds_thirty_percent_net_income_up": _bool(True),
+    "household_size": {"kind": "integer", "value": 1},
+    "az_utility_allowance_participant_count": {"kind": "integer", "value": 1},
+    "snap_gross_monthly_earned_income": {"kind": "integer", "value": 500},
+    "snap_total_monthly_unearned_income": {"kind": "integer", "value": 0},
+    "snap_income_exclusions": {"kind": "integer", "value": 0},
+    "snap_countable_financial_resources": {"kind": "decimal", "value": "0"},
+    "household_shelter_costs_incurred": {"kind": "integer", "value": 0},
+    "liheap_annual_payment_amount": {"kind": "integer", "value": 0},
+    "snap_allowable_monthly_child_support_payments": {"kind": "integer", "value": 0},
+    "snap_claimed_homeless_shelter_deduction": {"kind": "integer", "value": 0},
+    "snap_initial_month_prorated_allotment": {"kind": "integer", "value": 0},
+    "monthly_combined_out_of_pocket_medical_expenses": {"kind": "decimal", "value": "0"},
+    "verified_out_of_pocket_medical_expenses": {"kind": "decimal", "value": "0"},
+    "care_recipient_age": {"kind": "decimal", "value": "0"},
+}
 
-def _person_facts(owners: dict[str, set[str]], person: dict) -> dict[str, dict]:
-    facts = {slot: {"kind": "bool", "value": False} for slot in owners}
-    facts.update({slot: value for slot, value in ORDINARY_ADULT.items() if slot in owners})
-    if not person["federally_eligible"]:
-        # No citizenship and no qualifying alien status: fails 7 CFR 273.4.
-        facts["member_is_us_citizen"] = {"kind": "bool", "value": False}
-    facts["participant_is_disqualified"] = {"kind": "bool", "value": person["disqualified"]}
+ELIGIBLE = {"federally_eligible": True, "disqualified": False}
+DISQUALIFIED = {"federally_eligible": True, "disqualified": True}
+INELIGIBLE = {"federally_eligible": False, "disqualified": False}
+
+# (Arizona count, snap_eligible, snap_benefit)
+ONE_PERSON = ("holds", "holds", "240")
+NOT_ELIGIBLE = ("not_holds", "not_holds", "0")
+
+
+def _facts(slots: set[str], values: dict[str, dict]) -> dict[str, dict]:
+    # Every other leaf is a false fact. A new numeric leaf fails the run with
+    # a type mismatch and needs a value in ORDINARY_ADULT or HOUSEHOLD.
+    stale = set(values) - slots
+    assert not stale, f"profile names slots the program no longer reads: {sorted(stale)}"
+    facts = {slot: _bool(False) for slot in slots}
+    facts.update(values)
     return facts
 
 
-def _run(compiled, households: list[list[dict]], relations=(PROGRAM_RELATION, STATE_PLAN_RELATION, STATUTE_RELATION)):
-    binary, artifact, owners = compiled
+def _run(compiled, households: list[list[dict]], relations=MEMBERSHIP_RELATIONS, extra_relations=()) -> list[tuple]:
+    """(Arizona count, snap_eligible, snap_benefit) for each household.
+
+    Every leaf is supplied on the household and on each person; the engine
+    reads a slot on the entity its rule runs on.
+    """
+    binary, artifact, outputs, slots = compiled
     inputs, rows = [], []
+
+    def supply(entity: str, entity_id: str, facts: dict[str, dict]) -> None:
+        for slot, value in sorted(facts.items()):
+            inputs.append(
+                {
+                    "name": f"{PROGRAM_INPUT}.{slot}",
+                    "entity": entity,
+                    "entity_id": entity_id,
+                    "interval": INTERVAL,
+                    "value": value,
+                }
+            )
+
     for h, people in enumerate(households):
         household = f"h{h}"
+        supply("Household", household, _facts(slots, HOUSEHOLD))
         for p, person in enumerate(people):
             member = f"{household}-m{p}"
-            for name in relations:
+            values = dict(ORDINARY_ADULT, participant_is_disqualified=_bool(person["disqualified"]))
+            if not person["federally_eligible"]:
+                # No citizenship and no qualifying alien status: fails 7 CFR 273.4.
+                values["member_is_us_citizen"] = _bool(False)
+            supply("Person", member, _facts(slots, values))
+            for name in tuple(relations) + tuple(extra_relations):
                 rows.append({"name": name, "tuple": [member, household], "interval": INTERVAL})
-            for slot, value in _person_facts(owners, person).items():
-                for module in sorted(owners[slot]):
-                    inputs.append(
-                        {
-                            "name": f"{module}#input.{slot}",
-                            "entity": "Person",
-                            "entity_id": member,
-                            "interval": INTERVAL,
-                            "value": value,
-                        }
-                    )
     request = {
         "mode": "explain",
         "dataset": {"inputs": inputs, "relations": rows},
-        "queries": [{"entity_id": f"h{h}", "period": PERIOD, "outputs": [COUNT]} for h in range(len(households))],
+        "queries": [
+            {"entity_id": f"h{h}", "period": PERIOD, "outputs": list(outputs.values())}
+            for h in range(len(households))
+        ],
     }
     ran = subprocess.run(
         [str(binary), "run-compiled", "--artifact", str(artifact)],
@@ -282,19 +367,22 @@ def _run(compiled, households: list[list[dict]], relations=(PROGRAM_RELATION, ST
     )
     assert ran.returncode == 0, ran.stderr or ran.stdout
     results = {r["entity_id"]: r["outputs"] for r in json.loads(ran.stdout)["results"]}
-    outcomes = []
+    observed = []
     for h in range(len(households)):
-        (value,) = [v for k, v in results[f"h{h}"].items() if k.split("#")[-1] == COUNT]
-        outcomes.append(value["outcome"])
-    return outcomes
-
-
-ELIGIBLE = {"federally_eligible": True, "disqualified": False}
-DISQUALIFIED = {"federally_eligible": True, "disqualified": True}
-INELIGIBLE = {"federally_eligible": False, "disqualified": False}
+        result = results[f"h{h}"]
+        observed.append(
+            (
+                result[outputs[COUNT]]["outcome"],
+                result[outputs["snap_eligible"]]["outcome"],
+                str(result[outputs["snap_benefit"]]["value"]["value"]),
+            )
+        )
+    return observed
 
 
 def test_disqualified_participants_do_not_make_the_unit_eligible(compiled) -> None:
+    # Every unit is budgeted as one person, the size callers give a unit with
+    # one disqualified participant (the case that paid the one-person maximum).
     households = [
         [ELIGIBLE],
         [DISQUALIFIED],
@@ -304,17 +392,24 @@ def test_disqualified_participants_do_not_make_the_unit_eligible(compiled) -> No
         [INELIGIBLE, DISQUALIFIED],
     ]
     assert _run(compiled, households) == [
-        "holds",
-        "not_holds",
-        "holds",
-        "not_holds",
-        "not_holds",
-        "not_holds",
+        ONE_PERSON,
+        NOT_ELIGIBLE,
+        ONE_PERSON,
+        NOT_ELIGIBLE,
+        NOT_ELIGIBLE,
+        NOT_ELIGIBLE,
     ]
 
 
-def test_the_count_reads_the_program_member_relation(compiled) -> None:
-    # Rows only in the federal relations leave the program relation empty, so
-    # the count fails closed rather than falling back to the federal test.
-    only_federal = (STATE_PLAN_RELATION, STATUTE_RELATION)
-    assert _run(compiled, [[ELIGIBLE]], relations=only_federal) == ["not_holds"]
+def test_the_count_reads_the_state_plan_roster(compiled) -> None:
+    # The state-plan relation alone carries the Arizona count; without any
+    # membership rows nobody counts and the unit is not eligible.
+    only_state_plan = (STATE_PLAN_RELATION,)
+    counts = [row[0] for row in _run(compiled, [[ELIGIBLE], [DISQUALIFIED]], relations=only_state_plan)]
+    assert counts == ["holds", "not_holds"]
+    assert _run(compiled, [[ELIGIBLE]], relations=()) == [NOT_ELIGIBLE]
+
+
+def test_supplied_roster_rows_cannot_count_a_disqualified_participant(compiled) -> None:
+    supplied = (ROSTER, f"axiom:us-az-snap#relation.{ROSTER}")
+    assert _run(compiled, [[DISQUALIFIED]], extra_relations=supplied) == [NOT_ELIGIBLE]
