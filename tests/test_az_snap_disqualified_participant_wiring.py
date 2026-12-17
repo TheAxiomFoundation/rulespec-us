@@ -24,8 +24,9 @@ was eligible for the one-person maximum. The spec now also requires
 
 The derived relation reads the same state-plan ``member_of_household`` as the
 federal test, so callers supply no new relation. The count applies the
-predicate again, so rows a caller supplies for the derived relation cannot add
-anyone.
+predicate again: the engine adds rows a request supplies for a derived
+relation to its derived members, and a listed disqualified participant must
+still not count. Callers send membership only through the source relations.
 
 The static contracts pin the spec and the rules it relies on. The executable
 contracts compose the program with axiom-compose, compile it with
@@ -317,11 +318,11 @@ def _facts(slots: set[str], values: dict[str, dict]) -> dict[str, dict]:
     return facts
 
 
-def _run(compiled, households: list[list[dict]], relations=MEMBERSHIP_RELATIONS, extra_relations=()) -> list[tuple]:
+def _run(compiled, households: list[list[dict]], relations=MEMBERSHIP_RELATIONS, extra_rows=()) -> list[tuple]:
     """(Arizona count, snap_eligible, snap_benefit) for each household.
 
     Every leaf is supplied on the household and on each person; the engine
-    reads a slot on the entity its rule runs on.
+    reads a slot on the entity its rule runs on. Person ids are ``h<i>-m<j>``.
     """
     binary, artifact, outputs, slots = compiled
     inputs, rows = [], []
@@ -348,8 +349,9 @@ def _run(compiled, households: list[list[dict]], relations=MEMBERSHIP_RELATIONS,
                 # No citizenship and no qualifying alien status: fails 7 CFR 273.4.
                 values["member_is_us_citizen"] = _bool(False)
             supply("Person", member, _facts(slots, values))
-            for name in tuple(relations) + tuple(extra_relations):
+            for name in relations:
                 rows.append({"name": name, "tuple": [member, household], "interval": INTERVAL})
+    rows += [{"name": name, "tuple": list(pair), "interval": INTERVAL} for name, pair in extra_rows]
     request = {
         "mode": "explain",
         "dataset": {"inputs": inputs, "relations": rows},
@@ -410,6 +412,8 @@ def test_the_count_reads_the_state_plan_roster(compiled) -> None:
     assert _run(compiled, [[ELIGIBLE]], relations=()) == [NOT_ELIGIBLE]
 
 
-def test_supplied_roster_rows_cannot_count_a_disqualified_participant(compiled) -> None:
-    supplied = (ROSTER, f"axiom:us-az-snap#relation.{ROSTER}")
-    assert _run(compiled, [[DISQUALIFIED]], extra_relations=supplied) == [NOT_ELIGIBLE]
+def test_a_listed_disqualified_participant_still_does_not_count(compiled) -> None:
+    # The engine adds rows a request supplies for a derived relation to its
+    # derived members; the count's own predicate keeps this one out.
+    rows = [(name, ("h0-m0", "h0")) for name in (ROSTER, f"axiom:us-az-snap#relation.{ROSTER}")]
+    assert _run(compiled, [[DISQUALIFIED]], extra_rows=rows) == [NOT_ELIGIBLE]
