@@ -1,0 +1,217 @@
+name: Oracle parameters
+
+# Report-only PolicyEngine parameter comparison (axiom-encode
+# src/axiom_encode/oracle_parameter_report.py; docs/oracle-unexplained-gate.md).
+#
+# Every RuleSpec `kind: parameter` output that a `parameter_value` mapping ties
+# to a PolicyEngine-US parameter cell is compared with that cell over its whole
+# dated history, by axiom-mappings `verify parameters`. PolicyEngine's values
+# are read from its parameter YAML at the commit .axiom/policyengine-runtime.toml
+# pins (a sparse fetch; no PolicyEngine install). A pull request or a push to
+# main compares the outputs of the modules it changes; the schedule compares
+# every mapped output.
+#
+# A difference is "explained" only by an axiom-mappings finding merged before
+# the candidate by another author (oracle_findings.disposition), read at the
+# axiom_mappings_commit that .axiom/oracle-findings.toml names at the base.
+#
+# Report mode: the mode is the typed constant ORACLE_GATE_MODE in axiom-encode,
+# shipped as "report". The comparison never fails this job; only a broken input
+# (a pin that does not resolve, a fetch that fails) does. The job is not part of
+# `validate / validate` and is not a required check.
+#
+# Not covered: derived outputs (they need the rules engine and a household),
+# variable-level household comparisons, and values PolicyEngine uprates at run
+# time after a cell's last explicit value (read as projections).
+#
+# No secret and no model: the job reads public repositories with the default
+# read-only token, which checkout does not persist.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1" # Monday 06:41 UTC: every mapped output
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request keeps only its newest run. Every push to main (each landing)
+# and every scheduled run is kept: each has its own group.
+concurrency:
+  group: oracle-parameters-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: oracle parameters (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout rules repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: rulespec-us
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve scope and pins
+        id: pins
+        working-directory: rulespec-us
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) base="$(git merge-base "$PR_BASE" "$PR_HEAD")"; head="$PR_HEAD" ;;
+            push)
+              head="$PUSH_AFTER"
+              if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then base="$PUSH_BEFORE"; else base=""; fi ;;
+            *) base=""; head="$(git rev-parse HEAD)" ;;
+          esac
+          # Code pins come from the base revision when it has them, else from
+          # the head. This does not stop a pull request from choosing the code
+          # that judges it: on pull_request the workflow file itself comes from
+          # the pull request. Harmless while the job only reports; before
+          # refuse mode the job must move to a workflow a pull request cannot
+          # edit (the reusable validation workflow). A pull request that bumps
+          # .axiom/policyengine-runtime.toml is compared at the base's pin.
+          pins_rev="${base:-$head}"
+          if ! git cat-file -e "$pins_rev:.axiom/oracle-findings.toml" 2>/dev/null; then
+            pins_rev="$head"
+            echo "::notice::.axiom/oracle-findings.toml is not at the base; reading the code pins at the head."
+          fi
+          for f in .axiom/oracle-findings.toml .axiom/policyengine-runtime.toml; do
+            if ! git cat-file -e "$pins_rev:$f" 2>/dev/null; then
+              echo "::notice::$f is missing at $pins_rev; nothing to compare."
+              echo "configured=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          git show "$pins_rev:.axiom/oracle-findings.toml" > "$RUNNER_TEMP/oracle-findings.toml"
+          git show "$pins_rev:.axiom/policyengine-runtime.toml" > "$RUNNER_TEMP/policyengine-runtime.toml"
+          python3 - "$RUNNER_TEMP" >> "$GITHUB_OUTPUT" <<'PY'
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tmp = Path(sys.argv[1])
+          findings = tomllib.loads((tmp / "oracle-findings.toml").read_text())
+          runtime = tomllib.loads((tmp / "policyengine-runtime.toml").read_text())["policyengine_runtime"]
+          if runtime.get("schema") != "axiom-policyengine-runtime-pin/v1":
+              raise SystemExit("policyengine-runtime.toml: unknown schema")
+          pins = {
+              "mappings": findings.get("axiom_mappings_commit"),
+              "encoder": findings.get("axiom_encode_commit"),
+              "policyengine": runtime.get("git_commit"),
+          }
+          for key, value in pins.items():
+              if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{40}", value) is None:
+                  raise SystemExit(f"{key} pin must be a full lowercase commit SHA")
+              print(f"{key}={value}")
+          print("configured=true")
+          PY
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch PolicyEngine-US parameter YAML at the pin
+        if: steps.pins.outputs.configured == 'true'
+        id: pe
+        shell: bash
+        env:
+          PE_COMMIT: ${{ steps.pins.outputs.policyengine }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/policyengine-us"
+          git init -q "$dir"
+          git -C "$dir" remote add origin https://github.com/PolicyEngine/policyengine-us.git
+          git -C "$dir" sparse-checkout set --no-cone /policyengine_us/parameters/ /pyproject.toml
+          git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$PE_COMMIT"
+          git -C "$dir" checkout -q FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$PE_COMMIT"
+          version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' "$dir/pyproject.toml")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "parameters=$dir/policyengine_us/parameters" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout axiom-mappings at the pin
+        if: steps.pins.outputs.configured == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-mappings
+          ref: ${{ steps.pins.outputs.mappings }}
+          path: axiom-mappings
+          # Full history: a finding's provenance is replayed from git.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout axiom-encode at the pin
+        if: steps.pins.outputs.configured == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: TheAxiomFoundation/axiom-encode
+          ref: ${{ steps.pins.outputs.encoder }}
+          path: axiom-encode
+          persist-credentials: false
+
+      - name: Install uv
+        if: steps.pins.outputs.configured == 'true'
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          version: 0.11.7
+
+      - name: Install the pinned encoder from its lock file
+        if: steps.pins.outputs.configured == 'true'
+        shell: bash
+        env:
+          MAPPINGS_COMMIT: ${{ steps.pins.outputs.mappings }}
+          ENCODER_COMMIT: ${{ steps.pins.outputs.encoder }}
+        run: |
+          set -euo pipefail
+          test "$(git -C axiom-mappings rev-parse HEAD)" = "$MAPPINGS_COMMIT"
+          test "$(git -C axiom-encode rev-parse HEAD)" = "$ENCODER_COMMIT"
+          git -C axiom-mappings merge-base --is-ancestor HEAD refs/remotes/origin/main \
+            || echo "::warning::the pinned axiom-mappings commit is not on its main: no finding can explain a difference"
+          # Exact versions and hashes from the encoder's uv.lock; no extras, no dev tools.
+          uv sync --project axiom-encode --locked --no-dev --python 3.13
+
+      - name: Compare
+        if: steps.pins.outputs.configured == 'true'
+        shell: bash
+        env:
+          BASE: ${{ steps.pins.outputs.base }}
+          HEAD_SHA: ${{ steps.pins.outputs.head }}
+          PE_PARAMETERS: ${{ steps.pe.outputs.parameters }}
+          PE_VERSION: ${{ steps.pe.outputs.version }}
+          PE_COMMIT: ${{ steps.pins.outputs.policyengine }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE" ]; then scope=(--base "$BASE" --head "$HEAD_SHA"); else scope=(--all --head "$HEAD_SHA"); fi
+          axiom-encode/.venv/bin/python -I -m axiom_encode.oracle_parameter_report \
+            --rules-repo rulespec-us "${scope[@]}" \
+            --mappings-repo axiom-mappings \
+            --policyengine-parameters "$PE_PARAMETERS" \
+            --policyengine-version "$PE_VERSION" \
+            --policyengine-commit "$PE_COMMIT" \
+            --out "$RUNNER_TEMP/oracle-parameters.json" \
+            --summary "$RUNNER_TEMP/oracle-parameters.md" > /dev/null
+          cat "$RUNNER_TEMP/oracle-parameters.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always() && steps.pins.outputs.configured == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: oracle-parameters
+          path: |
+            ${{ runner.temp }}/oracle-parameters.json
+            ${{ runner.temp }}/oracle-parameters.md
+          if-no-files-found: ignore
+          retention-days: 30
