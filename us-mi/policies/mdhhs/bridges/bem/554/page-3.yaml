@@ -1,0 +1,239 @@
+format: rulespec/v1
+module:
+  summary: |-
+    The expenses of a FAP member who is no longer living with the group are removed when the member removal is processed.
+    Document verification used in the case record.
+    Determine eligibility and the benefit level without an expense requiring verification if it cannot be verified.
+    Treat subsequently provided verification from an eligible FAP group as a change.
+    Expenses are used from the same calendar month as the month for which benefits are being determined.
+    Bridges converts all expenses to a nonfluctuating monthly amount.
+  source_verification:
+    corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+    source_sha256: 8645ca78c78e5a5e19a93f8bf6383f8b00054f73b8b0bb2162e4d90761861ee2
+  proof_validation:
+    required: true
+inputs:
+  - name: member_no_longer_lives_with_group
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: member_removal_processed
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: expense_requires_verification
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: responsibility_and_expense_amount_verified
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: expense_is_medical
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: expense_might_be_reimbursed
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: reimbursement_amount_verified
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: expense_unverifiable_within_application_period
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: local_office_at_fault
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: eligible_fap_group
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: expense_verification_subsequently_provided
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: group_reported_expense_change
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: previously_budgeted_expenses
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: reported_expenses_for_benefit_calendar_month
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: expense_is_one_time_only
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: group_wishes_to_average_expense
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: expense_requires_manual_monthly_conversion
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: departed_member_expense_removal_required
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 3, Member Removal
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: The expenses of a FAP member who is no longer living with the group are removed when the member removal is processed.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          member_no_longer_lives_with_group and member_removal_processed
+  - name: expense_verification_budgeting_permitted
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 3, Verification, including the medical reimbursement note
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: The Michigan Department of Health and Human Services (MDHHS) must verify the responsibility to pay, and the amount of certain expenses; see the individual expense policy for verification requirements.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Do not budget expenses that require verification until the verification is provided.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Do not include a medical expense that might be covered by a reimbursement if the amount of the reimbursement cannot be verified.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Determine eligibility and the benefit level without an expense requiring verification if it cannot be verified.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          (not expense_requires_verification or responsibility_and_expense_amount_verified)
+          and (not expense_is_medical or not expense_might_be_reimbursed or reimbursement_amount_verified)
+  - name: lost_benefit_verification_application_day_limit
+    kind: parameter
+    dtype: Count
+    period: Day
+    source: BEM 554 page 3, Verification, lost benefits
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: A supplement for lost benefits is issued only if the expense could not be verified within 30 days of the application and the local office was at fault.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          30
+  - name: lost_benefit_supplement_verification_conditions
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 3, Verification, necessary conditions for a lost-benefit supplement
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: A supplement for lost benefits is issued only if the expense could not be verified within 30 days of the application and the local office was at fault.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          expense_unverifiable_within_application_period and local_office_at_fault
+  - name: subsequent_expense_verification_is_change
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 3, Verification, subsequently provided verification
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Treat subsequently provided verification from an eligible FAP group as a change.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          eligible_fap_group and expense_verification_subsequently_provided
+  - name: expenses_after_reported_change
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: BEM 554 page 3, Budgeting Expenses, Budget Month
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Expenses are used from the same calendar month as the month for which benefits are being determined.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Expenses remain unchanged until the FAP group reports a change; see Bridges Administrative Manual (BAM 220), Change Processing.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          if group_reported_expense_change: reported_expenses_for_benefit_calendar_month else: previously_budgeted_expenses
+  - name: bridges_automatic_monthly_conversion_applies
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 3, Determining the Monthly Amount, including Exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: Bridges converts all expenses to a nonfluctuating monthly amount.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-3
+              excerpt: One-time only expenses the group does not wish to average or those which must be manually converted and entered as a monthly amount in Bridges.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          (not expense_is_one_time_only or group_wishes_to_average_expense)
+          and not expense_requires_manual_monthly_conversion
