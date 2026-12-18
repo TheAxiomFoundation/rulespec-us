@@ -21,7 +21,8 @@ outputs:
 # M/P concern member composition, procedure, or other determinations.
 # W: the composition's snap_eligible reads na_budgetary_unit_is_eligible. The
 # transformations below derive that name from encoded rules (rulespec-us#1116):
-# federal residency, the positive eligible-member chain, and either the
+# federal residency, the positive eligible-member chain net of Arizona
+# disqualifications, and either the
 # Arizona categorical route or the ordinary federal resource and income tests.
 # Remaining W debt: the Arizona categorical rules still read supplied BCE/ECE
 # status facts, and the Arizona gross and net income test modules are not yet
@@ -142,6 +143,56 @@ transformations:
       - na_categorically_eligible_for_benefit_calculation
       - az_ordinary_resource_and_income_eligible
 
+  # Disqualified participants. FAA5 Disqualified NA Participant's Effect on
+  # the NA, block 2 (corpus
+  # us-az/manual/des/faa5/disqualified-na-participant-s-effect-on-the-na/block-2):
+  # "Disqualified participants are not included when determining the
+  # budgetary unit size or when assigning a benefit level." The encoded
+  # module's disqualified_participant_excluded_from_budgetary_unit_size_and_benefit_level
+  # states that for each participant, but nothing read it, so the federal
+  # snap_household_member_eligible (any member passing the 7 CFR 273.4-273.7
+  # and 273.24 member tests) counted a disqualified participant. A unit whose
+  # only participant was disqualified was found eligible for the one-person
+  # maximum. Wiring only: a participant counts toward the unit when the
+  # federal member tests pass and the Arizona exclusion does not apply.
+  # The counted roster is derived from the same state-plan member_of_household
+  # relation the federal test reads, so callers supply no new relation and
+  # should send no rows for the derived one. The engine adds any such rows to
+  # the derived members, so the count applies the predicate again: a listed
+  # disqualified participant still does not count.
+  # Benefit size is still a supplied household_size, which callers must give
+  # net of disqualified participants.
+  - pattern: derived_formula
+    name: az_participant_counts_toward_budgetary_unit
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: axiom-programs/us-az/snap/fy-2026 eligibility composition
+    formula: snap_member_eligible and not disqualified_participant_excluded_from_budgetary_unit_size_and_benefit_level
+
+  - pattern: derived_relation
+    name: az_counted_participant_of_budgetary_unit
+    effective_from: '2026-01-01'
+    source: axiom-programs/us-az/snap/fy-2026 eligibility composition
+    arity: 2
+    source_relation: us:policies/usda/snap/state-plan-composition#relation.member_of_household
+    entity: Household
+    member_relation: az_counted_participants
+    predicate: az_participant_counts_toward_budgetary_unit
+    slot_entities:
+      - Person
+      - Household
+
+  - pattern: any_related
+    name: az_budgetary_unit_has_counted_participant
+    effective_from: '2026-01-01'
+    entity: Household
+    period: Month
+    source: axiom-programs/us-az/snap/fy-2026 eligibility composition
+    relation: az_counted_participants
+    condition: az_participant_counts_toward_budgetary_unit
+
   - pattern: all_of
     name: na_budgetary_unit_is_eligible
     effective_from: '2026-01-01'
@@ -152,6 +203,7 @@ transformations:
     conditions:
       - snap_residency_eligible
       - snap_household_member_eligible
+      - az_budgetary_unit_has_counted_participant
       - az_income_and_resource_eligible
 
   # Expanded categorical eligibility operands (rulespec-us#2335). Wiring only,
