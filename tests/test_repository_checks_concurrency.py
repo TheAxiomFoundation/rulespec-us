@@ -51,12 +51,27 @@ def _truthy(value: object) -> bool:
     return value not in (None, False, 0, "")
 
 
-def _equal(left: object, right: object) -> bool:
-    # GitHub compares strings without case; null and numbers compare as text here.
-    def norm(value: object) -> str:
-        return "" if value is None else str(value).casefold()
+def _number(value: object) -> float:
+    if value is None or value is False:
+        return 0.0
+    if value is True:
+        return 1.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).strip() or "0")
+    except ValueError:
+        return float("nan")
 
-    return norm(left) == norm(right)
+
+def _equal(left: object, right: object) -> bool:
+    # GitHub: strings compare without case; values of different types are
+    # coerced to numbers first (so `true == 'true'` is false: 1 == NaN).
+    if isinstance(left, str) and isinstance(right, str):
+        return left.casefold() == right.casefold()
+    if type(left) is type(right):
+        return left == right
+    return _number(left) == _number(right)
 
 
 class _Parser:
@@ -88,27 +103,28 @@ class _Parser:
         return value
 
     def and_(self) -> object:
-        value = self.unary()
+        value = self.compare()
         while self.peek() == "&&":
             self.take()
-            right = self.unary()
+            right = self.compare()
             value = right if _truthy(value) else value
+        return value
+
+    def compare(self) -> object:
+        # `!` binds tighter than `==` and `!=`, as in GitHub's operator table.
+        value = self.unary()
+        if self.peek() in ("==", "!="):
+            op = self.take()[1]
+            right = self.unary()
+            same = _equal(value, right)
+            return same if op == "==" else not same
         return value
 
     def unary(self) -> object:
         if self.peek() == "!":
             self.take()
             return not _truthy(self.unary())
-        return self.compare()
-
-    def compare(self) -> object:
-        value = self.primary()
-        if self.peek() in ("==", "!="):
-            op = self.take()[1]
-            right = self.primary()
-            same = _equal(value, right)
-            return same if op == "==" else not same
-        return value
+        return self.primary()
 
     def primary(self) -> object:
         kind, text = self.take()
@@ -161,10 +177,26 @@ def evaluate(value: object, context: dict, status: dict | None = None) -> object
     return _Parser(match.group(1) if match else value, context, status).parse()
 
 
+def test_the_evaluator_follows_github_operators() -> None:
+    context = {"github": {"event_name": "push", "event": {}}}
+    cases = {
+        "github.event_name == 'PUSH'": True,
+        "!github.event_name == false": True,  # (!'push') == false
+        "!(github.event_name == 'push')": False,
+        "true == 'true'": False,
+        "github.missing == null": True,
+        "github.event.action != 'closed'": True,
+        "github.event_name == 'pull_request' && 'a' || 'b'": "b",
+        "format('x-{0}-{1}', github.missing, 7)": "x--7",
+    }
+    for expression, expected in cases.items():
+        assert evaluate(expression, context) == expected, expression
+
+
 # Event contexts --------------------------------------------------------------
 
 
-def pull_request(number: int, action: str, run_id: int) -> dict:
+def pull_request(number: int | None, action: str, run_id: int) -> dict:
     return {
         "github": {
             "event_name": "pull_request",
@@ -206,6 +238,11 @@ PROTECTED_RUNS = [
 PR_RUNS = [
     pull_request(number, action, 1000 + index)
     for index, (number, action) in enumerate(itertools.product((1, 2, 7), PR_ACTIONS))
+] + [
+    # If a payload ever lacked the number, the run must still not touch a
+    # protected run (it would only share the group of other such runs).
+    pull_request(None, action, 2000 + index)
+    for index, action in enumerate(PR_ACTIONS)
 ]
 
 
