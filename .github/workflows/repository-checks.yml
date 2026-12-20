@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # The three default types, plus `closed`. A closed run validates nothing:
+    # every job skips. It only takes the pull request's concurrency group
+    # below, so it cancels a run that is still in progress for that pull
+    # request (closed unmerged, or merged by the queue).
+    types: [opened, synchronize, reopened, closed]
   merge_group:
     # Merge queue. GitHub builds a temporary branch with the queued pull
     # request(s) on top of main and reports `validate / validate` for it. The
@@ -25,18 +30,23 @@ permissions:
   actions: read
   contents: read
 
-# A new push to a pull request makes the older head unmergeable (strict
-# up-to-date protection, one required check per head SHA), but its run kept
-# holding up to 20 of the organization's 60 runners for about 3.5 hours.
-# Cancel only that older pull-request run. Every other event (push, schedule,
-# workflow_dispatch, merge_group) gets a group of its own run id, so no full
-# run on main and no queue run is ever cancelled or replaced by a pending one.
+# A new push to a pull request makes its older head unmergeable, and a closed
+# pull request can no longer merge, but the run of that older head kept its
+# runners (52 legs on the organization's 20 runner slots) to the end.
+# A pull_request run (opened, synchronize, reopened or closed) takes the group
+# of its pull request number and cancels the earlier run in that group. Every
+# other event (push, schedule, workflow_dispatch, merge_group) gets a group of
+# its own run id and never cancels, so no full run on main and no merge-group
+# run is ever cancelled, queued, or replaced as a pending run. The new run's
+# cancel-in-progress decides; only a pull_request run has it true.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('repository-checks-pr-{0}', github.event.pull_request.number) || format('repository-checks-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   workflow-toolchain:
+    # A closed pull request only cancels its earlier run (concurrency above).
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     outputs:
       axiom_encode_ref: ${{ steps.pins.outputs.axiom_encode_ref }}
@@ -83,6 +93,9 @@ jobs:
 
   validate:
     needs: workflow-toolchain
+    # Also skipped through `needs`; stated here so that a closed run never
+    # calls the shared validator even if workflow-toolchain changes.
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'closed' }}
     uses: TheAxiomFoundation/.github/.github/workflows/validate-rulespec.yml@38ed4b0152387cbdd464d88176a7c4aed64087f5
     secrets: inherit
     with:
