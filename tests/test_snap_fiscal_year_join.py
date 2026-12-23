@@ -223,9 +223,20 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
         build(small_corpus(tmp_path), SMALL_SPEC, tmp_path / "plain", engine, ())
 
 
+@pytest.mark.parametrize(
+    "text", ["a: 0777", "a: yes", "a: 1_000", "a: 1:30", "{1: 2, 1: 3}", "a: 0.12345678901234567890"]
+)
+def test_a_value_that_a_rewrite_can_change_is_refused(tmp_path: Path, text: str) -> None:
+    module = tmp_path / "module.yaml"
+    module.write_text(text)
+    with pytest.raises(RuntimeError, match=r"module.yaml:1: "):
+        builder.refuse_scalars_a_rewrite_changes(module)
+
+
 # --- Arizona SNAP on the fiscal 2026 and fiscal 2027 modules ----------------
 
-PAGES = [f"policies/usda/fns/snap-fy2027-cola/page-{page}" for page in (3, 4, 5, 6, 7)]
+(COLA,) = [series for series in join.load_series(ROOT) if series.id == "usda-snap-cola"]
+PAGES = [module.removeprefix("us:") for module in COLA.periods[1].modules]
 BENEFIT = ["snap_eligible", "snap_benefit"]
 
 
@@ -365,6 +376,9 @@ CASES = {
 def arizona(tmp_path_factory: pytest.TempPathFactory, engine: str) -> dict:
     corpus = corpus_with_fy2027()
     if corpus is None:
+        # Modules at other paths than declared must not turn into a silent skip.
+        other = sorted((ROOT / "us/policies/usda").rglob("*2027*cola*"))
+        assert not other, f"fiscal 2027 modules exist, but not as declared: {other}"
         pytest.skip("the fiscal 2027 SNAP modules (rulespec-us#3979) are not in this tree")
     from axiom_compose import load_corpus_from_roots
 

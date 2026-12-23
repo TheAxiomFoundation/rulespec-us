@@ -46,9 +46,12 @@ that the source document states, and ``source`` says where it states them.
 ``modules`` lists every module that encodes the document: a program that uses a
 period must import all of them.
 
-Everything else is refused with the names and modules involved. A duplicate
-name outside a declared series is not touched here, so the engine refuses it as
-before.
+Everything else is refused with the names and modules involved. That includes a
+member module with a relation, because the engine binds a relation name by the
+module of the formula that reads it, and a name of a member module that a module
+outside the series also defines. A duplicate name outside a declared series is
+not touched here. The engine refuses it for derived rules, as before; the pinned
+engine and composer do not refuse a duplicate parameter.
 """
 
 from __future__ import annotations
@@ -318,10 +321,6 @@ def _join_rule(
     versions: list[dict[str, Any]] = []
     for position, (period, module, rule) in enumerate(defined):
         at = f"{module}#{name}"
-        if rule.get("kind") not in JOINABLE_KINDS:
-            raise DatedRuleJoinError(
-                f"{at} is a {rule.get('kind')!r} rule; only parameter and derived rules are joined"
-            )
         different = {
             key: (first.get(key), rule.get(key))
             for key in sorted((set(first) | set(rule)) - DESCRIPTIVE_RULE_FIELDS)
@@ -378,6 +377,13 @@ def _join_series(
                 name = rule.get("name")
                 if not isinstance(name, str) or not name:
                     raise DatedRuleJoinError(f"{module} has a rule without a name")
+                if rule.get("kind") not in JOINABLE_KINDS:
+                    # The engine binds a relation name by the module of the
+                    # formula that reads it, and a joined formula moves.
+                    raise DatedRuleJoinError(
+                        f"{module}#{name} is a {rule.get('kind')!r} rule; a module of a joined "
+                        "series may hold only parameter and derived rules"
+                    )
                 entries = defined.setdefault(name, [])
                 if entries and entries[-1][0] == position:
                     raise DatedRuleJoinError(
@@ -410,15 +416,23 @@ def _join_series(
                     f"series {series.id}: carried_forward lists {name} for {period.label}, but that "
                     "period does not define it or a later period does"
                 )
+            _, module, rule = entries[-1]
+            if _versions(rule, f"{module}#{name}")[-1].get("effective_to") is not None:
+                raise DatedRuleJoinError(
+                    f"series {series.id}: carried_forward lists {name}, but its last version in "
+                    f"{module} has an end date, so it has no amount to carry"
+                )
 
     joined = {name: entries for name, entries in defined.items() if len(entries) > 1}
     members = {module for period in periods for module in period.modules}
     moved = {f"{module}#{name}" for name, entries in joined.items() for _, module, _ in entries[1:]}
     for target in sorted(scope - members):
         for rule in _rules(modules.get(target, {})):
-            if rule.get("name") in joined:
+            # Not only joined names: the pinned engine lets one of two
+            # parameters with one name win without a message.
+            if rule.get("name") in defined:
                 raise DatedRuleJoinError(
-                    f"{rule['name']} is joined in series {series.id} but {target} defines it too"
+                    f"{rule['name']} is defined in series {series.id} and {target} defines it too"
                 )
     for target in sorted(scope):
         for rule in _rules(modules.get(target, {})):

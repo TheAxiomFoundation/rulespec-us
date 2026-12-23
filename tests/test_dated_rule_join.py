@@ -181,8 +181,14 @@ REFUSED = {
     # everything else that is not exactly the rule
     "no counterpart": ([rule(), rule("old_only")], [rule(**SECOND)], "not listed under carried_forward"),
     "relation": (
-        [rule(kind="data_relation")], [rule(**SECOND, kind="data_relation")], "only parameter and derived"),
+        [rule(kind="data_relation")], [rule(**SECOND, kind="data_relation")], "may hold only parameter and derived"),
     "defined twice in one year": ([rule(), rule()], [rule(**SECOND)], "defined twice"),
+    "version that ends before it starts": (
+        [rule(end="2025-09-01")], [rule(**SECOND)], "before it starts"),
+    "relation beside a joined rule": (
+        [rule()],
+        [rule(**SECOND), {"name": "member_of_household", "kind": "data_relation", "arity": 2}],
+        "may hold only parameter and derived"),
     "no versions": ([rule(versions=None)], [rule(**SECOND)], "no versions list"),
     "no start date": (
         [rule(versions=[{"formula": "1"}])], [rule(**SECOND)], "not a YYYY-MM-DD date"),
@@ -224,6 +230,37 @@ def test_a_skipped_year_is_a_gap() -> None:
     )
     with pytest.raises(join.DatedRuleJoinError, match="leaves a gap.*2026-10-01 to 2027-09-30"):
         run([rule()], [rule(start="2027-10-01")], declared=declared)
+
+
+def test_a_rule_missing_from_a_middle_year_is_refused() -> None:
+    declared = series(
+        ("2025-10-01", "2026-09-30", [Y1]),
+        ("2026-10-01", "2027-09-30", [Y2]),
+        ("2027-10-01", "2028-09-30", [Y3]),
+    )
+    third = {Y3: {"rules": [rule(start="2027-10-01"), rule("b", "2027-10-01")]}}
+    with pytest.raises(join.DatedRuleJoinError, match="b leaves a gap"):
+        run([rule(), rule("b")], [rule(**SECOND)], declared=declared, extra=third)
+
+
+def test_a_carried_rule_must_have_an_amount_to_carry() -> None:
+    first = [rule(), rule("old_only", end="2026-09-30")]
+    with pytest.raises(join.DatedRuleJoinError, match="no amount to carry"):
+        run(first, [rule(**SECOND)], declared=series(carried={"old_only": "reason"}))
+
+
+@pytest.mark.parametrize("name", ["new", "old_only"])
+def test_a_name_of_one_year_defined_outside_the_series_is_refused(name) -> None:
+    # The pinned engine would let one of two same-named parameters win.
+    parameter = {"kind": "parameter", "entity": None, "period": None}
+    outside = {"us:policies/other": {"rules": [rule(name, **parameter)]}}
+    with pytest.raises(join.DatedRuleJoinError, match=f"{name} is defined in series s and"):
+        run(
+            [rule(), rule("old_only", **parameter)],
+            [rule(**SECOND), rule("new", "2026-10-01", **parameter)],
+            declared=series(carried={"old_only": "reason"}),
+            extra=outside,
+        )
 
 
 def test_a_third_definition_outside_the_series_is_refused() -> None:
