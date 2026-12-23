@@ -1,0 +1,170 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+    source_sha256: ea6deac15de7de5909fd18ba947efd9979120d0199a2dc85dfcdea3dd351ac02
+  summary: |-
+    An AG may designate an authorized representative to receive SNAP benefits, use SNAP benefits, or present medical expense verification for Medicaid spend-down eligibility purposes.
+    There is no limit on the number of individuals that may be designated as authorized representatives by the AG; however, only one representative can be on the EBT card.
+    Requests made in person or by telephone must be entered into the eligibility system.
+    Written requests will be placed in the case record.
+inputs:
+  - name: person_is_ag_member
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: person_is_state_agency_employee_in_certification_or_issuance
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: person_is_contract_employee
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: person_is_snap_authorized_retailer
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: representatives_on_ebt_card
+    entity: Household
+    dtype: Count
+    period: Month
+  - name: authorization_is_for_current_entitlement_period
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: authorization_has_been_withdrawn
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: withdrawal_requester_is_payee
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: withdrawal_requester_is_responsible_ag_member
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: withdrawal_requested_in_person
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: withdrawal_requested_by_telephone
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: withdrawal_requested_in_writing
+    entity: Person
+    dtype: Boolean
+    period: Month
+rules:
+  - name: snap_representative_person_eligible
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 3605.05.00 Authorized Representatives (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "The authorized representative must not be an AG member."
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "State agency employees who are involved in the certification or issuance processes, contract employees and retailers who are authorized to accept SNAP benefits may not act as authorized representatives."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          not person_is_ag_member
+          and not person_is_state_agency_employee_in_certification_or_issuance
+          and not person_is_contract_employee
+          and not person_is_snap_authorized_retailer
+  - name: snap_ebt_card_representative_limit
+    kind: parameter
+    dtype: Count
+    source: 3605.05.00 Authorized Representatives (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "There is no limit on the number of individuals that may be designated as authorized representatives by the AG; however, only one representative can be on the EBT card."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          1
+  - name: snap_ebt_card_representative_limit_met
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: 3605.05.00 Authorized Representatives (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "There is no limit on the number of individuals that may be designated as authorized representatives by the AG; however, only one representative can be on the EBT card."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          representatives_on_ebt_card <= snap_ebt_card_representative_limit
+  - name: snap_representative_authorization_continues
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 3605.05.05 Withdrawal of Authorization (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "The authorized representative authorization is valid only for the current entitlement period."
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "The payee or another responsible AG member may withdraw the authorization at any time."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          authorization_is_for_current_entitlement_period
+          and not authorization_has_been_withdrawn
+  - name: snap_authorization_withdrawal_request_effective
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 3605.05.05 Withdrawal of Authorization (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "The payee or another responsible AG member may withdraw the authorization at any time."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-381
+              excerpt: "Withdrawal of authorization will be made upon request in person, by telephone, or in writing."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          (withdrawal_requester_is_payee or withdrawal_requester_is_responsible_ag_member)
+          and (withdrawal_requested_in_person or withdrawal_requested_by_telephone or withdrawal_requested_in_writing)

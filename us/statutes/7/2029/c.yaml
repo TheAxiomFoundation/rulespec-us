@@ -1,0 +1,90 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us/statute/7/2029/c
+    source_sha256: 46efdca2d2cde5dc561eb9eba3d8c934a2870ef2c214508fe6f4e7931eacdd87
+  summary: |-
+    No operating agency shall require any participating member to work in any workfare position to the extent that such work exceeds in value the allotment to which the household is otherwise entitled or that such work, when added to any other hours worked during such week by such member for compensation (in cash or in kind) in any other capacity, exceeds thirty hours a week.
+inputs:
+  - name: member_is_participating
+    entity: Person
+    dtype: Boolean
+    period: Week
+  - name: required_workfare_value
+    entity: Person
+    dtype: Money
+    period: Week
+    unit: USD
+  - name: household_allotment_otherwise_entitled
+    entity: Person
+    dtype: Money
+    period: Week
+    unit: USD
+  - name: required_workfare_hours
+    entity: Person
+    dtype: Decimal
+    period: Week
+  - name: other_hours_worked_for_cash_or_in_kind_compensation
+    entity: Person
+    dtype: Decimal
+    period: Week
+rules:
+  - name: combined_weekly_work_hours_limit
+    kind: parameter
+    dtype: Decimal
+    period: Week
+    source: 7 USC 2029(c)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us/statute/7/2029/c
+              excerpt: "exceeds thirty hours a week."
+    versions:
+      - effective_from: '2008-10-01'
+        formula: |-
+          30
+  - name: combined_weekly_work_hours
+    kind: derived
+    entity: Person
+    dtype: Decimal
+    period: Week
+    source: 7 USC 2029(c)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/statute/7/2029/c
+              excerpt: "No operating agency shall require any participating member to work in any workfare position to the extent that such work exceeds in value the allotment to which the household is otherwise entitled or that such work, when added to any other hours worked during such week by such member for compensation (in cash or in kind) in any other capacity, exceeds thirty hours a week."
+    versions:
+      - effective_from: '2008-10-01'
+        formula: |-
+          required_workfare_hours + other_hours_worked_for_cash_or_in_kind_compensation
+  - name: workfare_requirement_exceeds_permitted_limits
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Week
+    source: 7 USC 2029(c)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: predicate
+            source:
+              corpus_citation_path: us/statute/7/2029/c
+              excerpt: "No operating agency shall require any participating member to work in any workfare position to the extent that such work exceeds in value the allotment to which the household is otherwise entitled or that such work, when added to any other hours worked during such week by such member for compensation (in cash or in kind) in any other capacity, exceeds thirty hours a week."
+    versions:
+      - effective_from: '2008-10-01'
+        formula: |-
+          member_is_participating
+          and (
+            required_workfare_value > household_allotment_otherwise_entitled
+            or combined_weekly_work_hours > combined_weekly_work_hours_limit
+          )
