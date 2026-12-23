@@ -115,6 +115,49 @@ def test_versions_inside_one_year_are_kept() -> None:
     assert [v.get("effective_to") for v in joined["versions"]] == ["2026-02-28", "2026-09-30", None]
 
 
+def note(*affects, id="reading"):
+    return {"id": id, "status": "open", "affects": list(affects)}
+
+
+def run_with_notes(first, second, second_rules=()):
+    def module(rules, notes):
+        return {"module": {"summary": "s", "interpretations": notes}, "rules": rules}
+
+    late = [rule(start="2026-10-01"), *second_rules]
+    extra = {Y1: module([rule()], first), Y2: module(late, second)}
+    payloads = run([], [], extra=extra).payloads
+    return [payloads[y]["module"].get("interpretations") for y in (Y1, Y2)]
+
+
+def test_a_reading_note_goes_with_the_rule_it_affects() -> None:
+    assert run_with_notes([], [note("amount")]) == [[note("amount")], None]
+    assert run_with_notes([note("amount", id="old")], [note("amount")]) == [
+        [note("amount", id="old"), note("amount")],
+        None,
+    ]
+
+
+def test_a_reading_note_of_moved_and_kept_rules_is_split() -> None:
+    kept = [rule("new", "2026-10-01")]
+    assert run_with_notes([], [note("amount", "new")], kept) == [[note("amount")], [note("new")]]
+
+
+def test_a_reading_note_of_kept_rules_stays() -> None:
+    kept = [rule("new", "2026-10-01")]
+    first, second = [note("amount")], [note("new")]
+    assert run_with_notes(first, second, kept) == [first, second]
+
+
+def test_a_reading_note_with_an_id_of_the_other_year_gets_its_first_day() -> None:
+    late = "reading-2026-10-01"
+    assert run_with_notes([note("amount")], [note("amount")]) == [
+        [note("amount"), note("amount", id=late)],
+        None,
+    ]
+    with pytest.raises(join.DatedRuleJoinError, match="already has an interpretation with this id"):
+        run_with_notes([note("amount"), note("amount", id=late)], [note("amount")])
+
+
 def test_three_years() -> None:
     declared = series(
         ("2025-10-01", "2026-09-30", [Y1]),

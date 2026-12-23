@@ -39,6 +39,9 @@ A rule that an earlier period defines and a later one does not would keep its
 old amount without a message. That is refused unless the series lists the name
 under ``carried_forward`` with the reason.
 
+A reading note (``module.interpretations``) goes with the rules it affects, so
+an open question about one year's text stays in the joined program.
+
 The declaration
 ---------------
 ``periods`` are in date order. ``from`` and ``to`` are the first and last day
@@ -348,6 +351,67 @@ def _join_rule(
     return joined
 
 
+def _move_interpretations(
+    replacements: dict[str, Mapping[str, Any]],
+    home: Mapping[str, Mapping[str, str]],
+    starts: Mapping[str, str],
+) -> None:
+    """Keep each reading note in the module that holds the rules it affects.
+
+    An engine that knows ``module.interpretations`` refuses a note whose
+    ``affects`` names a rule of another module. ``home`` gives, for a module, the
+    module that now holds each rule the join took out of it. Two years can use
+    one note id, and an id is unique in a module, so the note that moves then
+    gets the first day of its period, from ``starts``, at the end of its id.
+    """
+
+    notes = {}
+    for module in replacements:
+        metadata = replacements[module].get("module")
+        listed = metadata.get("interpretations") if isinstance(metadata, Mapping) else None
+        if listed is not None:
+            notes[module] = listed
+    if not any(home.get(module) for module in notes):
+        return
+    staged: dict[str, list[Any]] = {module: [] for module in replacements}
+    moved = []
+    for module, listed in notes.items():
+        if not isinstance(listed, list):
+            raise DatedRuleJoinError(f"{module}: module.interpretations is not a list")
+        for note in listed:
+            if not isinstance(note, Mapping) or not isinstance(note.get("affects"), list):
+                raise DatedRuleJoinError(f"{module}: an interpretation has no affects list")
+            groups: dict[str, list[Any]] = {}
+            for name in note["affects"]:
+                groups.setdefault(home.get(module, {}).get(name, module), []).append(name)
+            if set(groups) <= {module}:
+                staged[module].append(note)
+                continue
+            for target, names in groups.items():
+                part = {**note, "affects": names}
+                (staged[module] if target == module else moved).append(
+                    part if target == module else (module, target, part)
+                )
+    for module, target, note in moved:
+        ids = {other.get("id") for other in staged[target]}
+        if note.get("id") in ids:
+            note["id"] = f"{note['id']}-{starts[module]}"
+        if note.get("id") in ids:
+            raise DatedRuleJoinError(
+                f"interpretation {note['id']} of {module} moves to {target} with its rule, "
+                "but that module already has an interpretation with this id"
+            )
+        staged[target].append(note)
+    for module, listed in staged.items():
+        if listed == notes.get(module, []):
+            continue
+        payload = replacements[module]
+        metadata = {**(payload.get("module") or {}), "interpretations": listed}
+        if not listed:
+            del metadata["interpretations"]
+        replacements[module] = {**payload, "module": metadata}
+
+
 def _join_series(
     series: Series, scope: frozenset[str], modules: Mapping[str, Mapping[str, Any]]
 ) -> tuple[dict[str, Mapping[str, Any]], Mapping[str, Any]] | None:
@@ -459,6 +523,12 @@ def _join_series(
                         _join_rule(rule["name"], [(periods[p], m, r) for p, m, r in entries])
                     )
             replacements[module] = {**modules[module], "rules": rules}
+    home: dict[str, dict[str, str]] = {}
+    for name, entries in joined.items():
+        for _, module, _ in entries[1:]:
+            home.setdefault(module, {})[name] = entries[0][1]
+    starts = {module: period.start.isoformat() for period in periods for module in period.modules}
+    _move_interpretations(replacements, home, starts)
     report = {
         "series": series.id,
         "periods": [
