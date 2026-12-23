@@ -577,13 +577,20 @@ DIFFERS = [
     # 217.50 a week. 300 a week is more, so the person is exempt.
     # 20% of 1,290 = 258. 1,290 - 258 - 209 = 823. Half = 411.50. Shelter
     # 900 - 411.50 = 488.50. Net 334.50. 30% = 100.35 -> 101. 298 - 101 = 197.
-    # 15.15 is an example of a State wage above the Federal wage.
+    # 15.15 is an example of a State wage above the Federal wage. An exempt person
+    # does not have to register. Two rules read the wage, and both must change.
     _differs(
         "D2",
         "the 30-hour earnings test accepts a State minimum wage",
         Household(
             "197",
-            people=({**_work(15, 60, "300", 4), "federal_or_state_minimum_wage": "15.15"},),
+            people=(
+                {
+                    **_work(15, 60, "300", 4),
+                    "federal_or_state_minimum_wage": "15.15",
+                    "member_registered_for_work_or_registered_by_state": False,
+                },
+            ),
             facts={EARNED: "1290", SHELTER: "900"},
             defect_gives="0",
         ),
@@ -603,18 +610,18 @@ DIFFERS = [
         ),
     ),
     # Arizona manual FAA5 medical expenses block 14: at least 35.01 proved gives
-    # the standard deduction of 145. 1,200 - 209 - 145 = 846. Half = 423, more
-    # than the rent. 30% = 253.8 -> 254. 298 - 254 = 44. Without a deduction:
-    # 991; 30% = 297.3 -> 298; the minimum of 24. The module test for
+    # the standard deduction of 145. 1,000 - 209 - 145 = 646. Half = 323, more
+    # than the rent. 30% = 193.8 -> 194. 298 - 194 = 104. Without a deduction:
+    # 791; 30% = 237.3 -> 238; 298 - 238 = 60. The module test for
     # rulespec-us#2390 pins the same defect and changes with it.
     _differs(
         "D4",
         "no medical deduction when only a part of the costs is proved",
         Household(
-            "44",
+            "104",
             people=(ELDERLY,),
-            facts={UNEARNED: "1200", SHELTER: "300", **_medical("300", "100")},
-            defect_gives="24",
+            facts={UNEARNED: "1000", SHELTER: "300", **_medical("300", "100")},
+            defect_gives="60",
         ),
     ),
     # Arizona manual FAA5 medical expenses block 6, 7 CFR 273.9(d)(4): attendant
@@ -679,10 +686,10 @@ DIFFERS = [
 ]
 
 
-def _inputs_read(program: dict) -> set[str]:
-    """The inputs that the two outputs can reach through rules in force in 2026."""
+def _facts_read(program: dict) -> tuple[set[str], set[str]]:
+    """The inputs and relations that the two outputs can reach in 2026."""
     rules = {rule["name"]: rule for rule in program["derived"]}
-    inputs, seen, todo = set(), set(), ["snap_eligible", "snap_benefit"]
+    inputs, relations, seen, todo = set(), set(), set(), ["snap_eligible", "snap_benefit"]
 
     def walk(node: object) -> None:
         if isinstance(node, list):
@@ -691,7 +698,9 @@ def _inputs_read(program: dict) -> set[str]:
         elif isinstance(node, dict):
             if (node.get("effective_to") or "9999") < "2026":
                 return
-            if node.get("kind") == "input":
+            if "relation" in node:
+                relations.add(node["relation"])
+            if node.get("kind") in ("input", "input_or_else"):
                 inputs.add(node["name"].rpartition("#input.")[2])
             elif node.get("kind") == "derived":
                 todo.append(node["name"].rpartition("#")[2])
@@ -703,14 +712,15 @@ def _inputs_read(program: dict) -> set[str]:
         if name not in seen:
             seen.add(name)
             walk(rules[name])
-    return inputs
+    return inputs, relations
 
 
 def test_every_input_is_listed(compiled) -> None:  # noqa: F811
-    """The engine reports a missing input only when a case reaches it."""
+    """The engine reports a missing input only when a case reaches it, and a missing relation never."""
     _, artifact, _ = compiled
     listed = {name for slots in SLOTS.values() for names in slots.values() for name in names}
-    read = _inputs_read(json.loads(artifact.read_text())["program"])
+    read, relations = _facts_read(json.loads(artifact.read_text())["program"])
+    assert relations == set(MEMBER_RELATIONS)
     assert read == listed, f"new: {sorted(read - listed)}; gone: {sorted(listed - read)}; see the module docstring"
 
 
