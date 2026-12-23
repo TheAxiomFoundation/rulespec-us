@@ -375,15 +375,17 @@ def build_program(
     ``modules`` is ``corpus_modules(root, corpus_state)``, for a caller that
     builds many programs.
     """
-    from axiom_compose import load_spec, with_corpus_index
+    join = None
+    if series:
+        from axiom_compose import load_spec, with_corpus_index
 
-    if modules is None:
-        modules = corpus_modules(root, corpus_state)
-    payloads = {target: payload for target, (_, payload) in modules.items()}
-    scope = dated_rule_join.import_closure(
-        spec_import_roots(load_spec(root / build.spec_path)), payloads
-    )
-    join = dated_rule_join.join_dated_rules(series, scope, payloads)
+        if modules is None:
+            modules = corpus_modules(root, corpus_state)
+        payloads = {target: payload for target, (_, payload) in modules.items()}
+        scope = dated_rule_join.import_closure(
+            spec_import_roots(load_spec(root / build.spec_path)), payloads
+        )
+        join = dated_rule_join.join_dated_rules(series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
         return engine_compile(root, module_path, artifact_path, engine_bin), []
@@ -519,7 +521,7 @@ def main() -> int:
 
     print("Loading shared RuleSpec corpus", flush=True)
     corpus_state = load_corpus_from_roots([root]) if builds else None
-    modules = corpus_modules(root, corpus_state) if builds else {}
+    modules = corpus_modules(root, corpus_state) if builds and series else {}
 
     for build in builds:
         spec_rel = str(build.spec_path)
