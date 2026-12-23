@@ -159,20 +159,19 @@ SMALL_SPEC = {
     "program": "us/small", "period": "2025-10", "outputs": ["benefit"],
     "scope": {"federal": ["statutes/1", "policies/a/y1", "policies/a/y2"]},
 }
-SMALL_SERIES = join.parse_series(
-    {
-        "format": join.SERIES_FORMAT,
-        "series": [
-            {
-                "id": "small",
-                "periods": [
-                    {"from": "2025-10-01", "to": "2026-09-30", "source": "a", "modules": ["us:policies/a/y1"]},
-                    {"from": "2026-10-01", "to": "2027-09-30", "source": "b", "modules": ["us:policies/a/y2"]},
-                ],
-            }
-        ],
-    }
-)
+SMALL_DECLARATION = {
+    "format": join.SERIES_FORMAT,
+    "series": [
+        {
+            "id": "small",
+            "periods": [
+                {"from": "2025-10-01", "to": "2026-09-30", "source": "a", "modules": ["us:policies/a/y1"]},
+                {"from": "2026-10-01", "to": "2027-09-30", "source": "b", "modules": ["us:policies/a/y2"]},
+            ],
+        }
+    ],
+}
+SMALL_SERIES = join.parse_series(SMALL_DECLARATION)
 
 
 def test_small_program_serves_both_years(tmp_path: Path, engine: str) -> None:
@@ -188,8 +187,39 @@ def test_small_program_serves_both_years(tmp_path: Path, engine: str) -> None:
         run(engine, artifact, "2027-10", {}, 0, ["benefit"])
 
 
-def test_undeclared_duplicate_is_still_refused_by_the_engine(tmp_path: Path, engine: str) -> None:
-    with pytest.raises(RuntimeError, match="duplicate derived rule `amount`"):
+def test_the_command_reads_the_declaration_and_records_the_join(tmp_path: Path, engine: str) -> None:
+    corpus = small_corpus(tmp_path)
+    spec = corpus / "programs/us/small/fy-2026.yaml"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(yaml.safe_dump(SMALL_SPEC, sort_keys=False))
+    declared = corpus / join.SERIES_PATH
+    declared.parent.mkdir()
+    declared.write_text(json.dumps(SMALL_DECLARATION))
+    identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+    for args in (["init", "-q"], ["add", "-A"], [*identity, "commit", "-qm", "corpus"]):
+        subprocess.run(["git", "-C", str(corpus), *args], check=True)
+    ran = subprocess.run(
+        [sys.executable, builder.__file__, "--root", str(corpus), "--dist", str(tmp_path / "dist")],
+        env={**os.environ, "AXIOM_RULES_ENGINE_BIN": engine},
+        capture_output=True, text=True, timeout=600, check=False,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    (entry,) = json.loads((tmp_path / "dist/manifest.json").read_text())["programs"]
+    (record,) = entry["dated_rule_joins"]
+    assert record["joined_rules"] == ["amount", "rate"]
+    member = corpus / "us/policies/a/y1.yaml"
+    assert record["periods"][0]["modules"] == {
+        "us:policies/a/y1": hashlib.sha256(member.read_bytes()).hexdigest()
+    }
+    artifact = next((tmp_path / "dist").glob("*.compiled.json"))
+    metadata = json.loads(artifact.read_text())["metadata"]
+    assert metadata["provenance"]["dated_rule_joins"] == [record]
+
+
+def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> None:
+    # By the engine; a composer after the pinned one refuses it first.
+    refusal = "duplicate derived rule `amount`|is defined by two imported modules"
+    with pytest.raises((RuntimeError, ValueError), match=refusal):
         build(small_corpus(tmp_path), SMALL_SPEC, tmp_path / "plain", engine, ())
 
 
