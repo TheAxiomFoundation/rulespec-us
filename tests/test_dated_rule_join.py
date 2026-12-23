@@ -158,6 +158,11 @@ def test_a_reading_note_with_an_id_of_the_other_year_gets_its_first_day() -> Non
         run_with_notes([note("amount"), note("amount", id=late)], [note("amount")])
 
 
+def test_a_reading_note_that_is_not_readable_is_refused() -> None:
+    with pytest.raises(join.DatedRuleJoinError, match="no list of rule names"):
+        run_with_notes([], [{"id": "reading", "affects": [["amount"]]}])
+
+
 def test_three_years() -> None:
     declared = series(
         ("2025-10-01", "2026-09-30", [Y1]),

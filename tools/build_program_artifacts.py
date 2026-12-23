@@ -34,7 +34,6 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -340,46 +339,6 @@ def corpus_modules(root: Path, corpus_state) -> dict[str, tuple[str, dict]]:
     return found
 
 
-def refuse_scalars_a_rewrite_changes(source: Path) -> None:
-    """Refuse a module whose parsed values can differ from what the engine reads.
-
-    The engine reads YAML 1.2; the parser here reads 1.1. For example ``0777``
-    is 777 there and 511 here, and ``yes`` is a string there and true here.
-    """
-    text = source.read_text()
-    for token in yaml.scan(text, Loader=yaml.SafeLoader):
-        if isinstance(token, yaml.TagToken):
-            raise RuntimeError(f"{source.name}:{token.start_mark.line + 1}: explicit YAML tag")
-    pending = [yaml.compose(text, Loader=yaml.SafeLoader)]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, yaml.MappingNode):
-            keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
-            if len(keys) != len(set(keys)) or len(keys) != len(node.value) or "<<" in keys:
-                raise RuntimeError(f"{source.name}:{node.start_mark.line + 1}: unclear mapping keys")
-            pending += [item for pair in node.value for item in pair]
-        elif isinstance(node, yaml.SequenceNode):
-            pending += node.value
-        elif isinstance(node, yaml.ScalarNode):
-            kind, text = node.tag.rsplit(":", 1)[-1], node.value
-            same = {
-                # A 1.2 number that the 1.1 writer leaves without its quotes.
-                "str": lambda: not re.fullmatch(
-                    r"[-+]?(([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+|\.[0-9]+)", text
-                ),
-                "int": lambda: re.fullmatch(r"-?(0|[1-9][0-9]*)", text),
-                "float": lambda: re.fullmatch(r"-?[0-9]+\.[0-9]+", text)
-                and Decimal(repr(float(text))) == Decimal(text),
-                "bool": lambda: text in ("true", "false"),
-                "timestamp": lambda: re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text),
-            }.get(kind, lambda: True)
-            if not same():
-                raise RuntimeError(
-                    f"{source.name}:{node.start_mark.line + 1}: {text} can change when the module "
-                    "is rewritten for a join; quote it or write it in plain form"
-                )
-
-
 def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
     """Write the program's modules under ``stage``: the joined ones from their
     payloads, every other one byte for byte from ``root``. An import without a
@@ -390,7 +349,7 @@ def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         if target in payloads:
-            refuse_scalars_a_rewrite_changes(source)
+            dated_rule_join.refuse_scalars_a_rewrite_changes(source)
             destination.write_text(
                 yaml.safe_dump(dict(payloads[target]), sort_keys=False, width=4096)
             )

@@ -64,8 +64,11 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 SERIES_PATH = Path(".axiom") / "dated-rule-series.json"
 SERIES_FORMAT = "rulespec-dated-rule-series/v1"
@@ -379,10 +382,11 @@ def _move_interpretations(
         if not isinstance(listed, list):
             raise DatedRuleJoinError(f"{module}: module.interpretations is not a list")
         for note in listed:
-            if not isinstance(note, Mapping) or not isinstance(note.get("affects"), list):
-                raise DatedRuleJoinError(f"{module}: an interpretation has no affects list")
+            affects = note.get("affects") if isinstance(note, Mapping) else None
+            if not isinstance(affects, list) or not all(isinstance(n, str) for n in affects):
+                raise DatedRuleJoinError(f"{module}: an interpretation has no list of rule names")
             groups: dict[str, list[Any]] = {}
-            for name in note["affects"]:
+            for name in affects:
                 groups.setdefault(home.get(module, {}).get(name, module), []).append(name)
             if set(groups) <= {module}:
                 staged[module].append(note)
@@ -406,7 +410,10 @@ def _move_interpretations(
         if listed == notes.get(module, []):
             continue
         payload = replacements[module]
-        metadata = {**(payload.get("module") or {}), "interpretations": listed}
+        metadata = payload.get("module") or {}
+        if not isinstance(metadata, Mapping):
+            raise DatedRuleJoinError(f"{module}: module is not a mapping")
+        metadata = {**metadata, "interpretations": listed}
         if not listed:
             del metadata["interpretations"]
         replacements[module] = {**payload, "module": metadata}
@@ -565,3 +572,50 @@ def join_dated_rules(
             payloads.update(result[0])
             report.append(result[1])
     return Join(payloads=payloads, report=tuple(report)) if report else None
+
+
+# --- the joined copy of a module --------------------------------------------
+
+
+def refuse_scalars_a_rewrite_changes(source: Path) -> None:
+    """Refuse a module whose parsed values can differ from what the engine reads.
+
+    The engine reads YAML 1.2; the parser here reads 1.1. For example ``0777``
+    is 777 there and 511 here, and ``yes`` is a string there and true here.
+    """
+    text = source.read_text()
+    for token in yaml.scan(text, Loader=yaml.SafeLoader):
+        if isinstance(token, yaml.TagToken):
+            raise DatedRuleJoinError(
+                f"{source.name}:{token.start_mark.line + 1}: explicit YAML tag"
+            )
+    pending = [yaml.compose(text, Loader=yaml.SafeLoader)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.MappingNode):
+            keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+            if len(keys) != len(set(keys)) or len(keys) != len(node.value) or "<<" in keys:
+                raise DatedRuleJoinError(
+                    f"{source.name}:{node.start_mark.line + 1}: unclear mapping keys"
+                )
+            pending += [item for pair in node.value for item in pair]
+        elif isinstance(node, yaml.SequenceNode):
+            pending += node.value
+        elif isinstance(node, yaml.ScalarNode):
+            kind, text = node.tag.rsplit(":", 1)[-1], node.value
+            same = {
+                # A 1.2 number that the 1.1 writer leaves without its quotes.
+                "str": lambda: not re.fullmatch(
+                    r"[-+]?(([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+|\.[0-9]+)", text
+                ),
+                "int": lambda: re.fullmatch(r"-?(0|[1-9][0-9]*)", text),
+                "float": lambda: re.fullmatch(r"-?[0-9]+\.[0-9]+", text)
+                and Decimal(repr(float(text))) == Decimal(text),
+                "bool": lambda: text in ("true", "false"),
+                "timestamp": lambda: re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text),
+            }.get(kind, lambda: True)
+            if not same():
+                raise DatedRuleJoinError(
+                    f"{source.name}:{node.start_mark.line + 1}: {text} can change when the module "
+                    "is rewritten for a join; quote it or write it in plain form"
+                )

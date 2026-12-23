@@ -263,8 +263,8 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
 def test_a_value_that_a_rewrite_can_change_is_refused(tmp_path: Path, text: str) -> None:
     module = tmp_path / "module.yaml"
     module.write_text(text)
-    with pytest.raises(RuntimeError, match=r"module.yaml:1: "):
-        builder.refuse_scalars_a_rewrite_changes(module)
+    with pytest.raises(join.DatedRuleJoinError, match=r"module.yaml:1: "):
+        join.refuse_scalars_a_rewrite_changes(module)
 
 
 # --- Arizona SNAP on the fiscal 2026 and fiscal 2027 modules ----------------
