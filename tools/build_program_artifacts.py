@@ -365,7 +365,7 @@ def refuse_scalars_a_rewrite_changes(source: Path) -> None:
             same = {
                 # A 1.2 number that the 1.1 writer leaves without its quotes.
                 "str": lambda: not re.fullmatch(
-                    r"[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+", text
+                    r"[-+]?(([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+|\.[0-9]+)", text
                 ),
                 "int": lambda: re.fullmatch(r"-?(0|[1-9][0-9]*)", text),
                 "float": lambda: re.fullmatch(r"-?[0-9]+\.[0-9]+", text)
@@ -411,7 +411,7 @@ def build_program(
     """Compose and compile one spec; returns the engine version and the joins.
 
     When the program's imports reach two periods of a series in
-    tools/dated-rule-series.json, the composer and the engine read a staged
+    .axiom/dated-rule-series.json, the composer and the engine read a staged
     copy of the corpus in which the same-named rules of those periods are one
     dated rule (tools/dated_rule_join.py). Otherwise both read ``root``.
     ``modules`` is ``corpus_modules(root, corpus_state)``, for a caller that

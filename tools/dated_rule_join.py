@@ -7,7 +7,7 @@ with one name. A program could therefore hold only one fiscal year.
 
 This step runs between composing and compiling. For a program whose imports
 reach two or more periods of a series declared in
-``tools/dated-rule-series.json``, it gives the composer and the engine a staged
+``.axiom/dated-rule-series.json``, it gives the composer and the engine a staged
 copy of the corpus in which the same-named rules of those periods are one rule
 with several dated versions. The engine then selects the version by the date of
 the requested period, as it does for any rule with several versions. No file in
@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SERIES_PATH = Path("tools") / "dated-rule-series.json"
+SERIES_PATH = Path(".axiom") / "dated-rule-series.json"
 SERIES_FORMAT = "rulespec-dated-rule-series/v1"
 
 # Fields the engine never executes. Every other field of two joined rules must

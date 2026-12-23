@@ -258,7 +258,7 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
 
 @pytest.mark.parametrize(
     "text", ["a: 0777", "a: yes", "a: 1_000", "a: 1:30", "{1: 2, 1: 3}", "a: 0.12345678901234567890",
-     "a: '1e3'", "a: '0o17'", 'a: !!int "0777"', "[{a: 0777}]", "{x: &x {b: 1}, a: {<<: *x}}"]
+     "a: '1e3'", "a: '0o17'", "a: '-0o17'", "a: '+.5'", 'a: !!int "0777"', "[{a: 0777}]", "{x: &x {b: 1}, a: {<<: *x}}"]
 )
 def test_a_value_that_a_rewrite_can_change_is_refused(tmp_path: Path, text: str) -> None:
     module = tmp_path / "module.yaml"

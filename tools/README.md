@@ -39,7 +39,7 @@ AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
 ## One program, two fiscal years
 
 A yearly document (a SNAP COLA memo) is its own module per year, with the same
-rule names. `tools/dated-rule-series.json` declares which modules are the years
+rule names. `.axiom/dated-rule-series.json` declares which modules are the years
 of one document. When a program's imports reach two of those years, the build
 joins the same-named rules into one rule with dated versions, in a staged copy
 of the corpus; no file in the repository changes. `tools/dated_rule_join.py`
