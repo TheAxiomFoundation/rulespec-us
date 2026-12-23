@@ -226,7 +226,7 @@ def edited_corpus(tmp_path: Path, year: str, old: str, new: str) -> Path:
 
 def test_a_joined_build_checks_the_values_it_rewrites(tmp_path: Path, engine: str) -> None:
     corpus = edited_corpus(tmp_path, "y1", "formula: '298'", "formula: 0452")
-    with pytest.raises(RuntimeError, match="0452 can change"):
+    with pytest.raises(join.DatedRuleJoinError, match="0452 can change"):
         build(corpus, SMALL_SPEC, tmp_path / "out", engine, SMALL_SERIES)
 
 
