@@ -214,6 +214,16 @@ def test_carried_forward_is_explicit_and_exact() -> None:
             run(old_only, [rule(**SECOND)], declared=series(carried=carried))
 
 
+def test_the_last_year_cannot_carry_forward() -> None:
+    raw = [
+        {"from": "2025-10-01", "to": "2026-09-30", "source": "a", "modules": [Y1]},
+        {"from": "2026-10-01", "to": "2027-09-30", "source": "b", "modules": [Y2],
+         "carried_forward": {"amount": "reason"}},
+    ]
+    with pytest.raises(join.DatedRuleJoinError, match="carries rules forward from its last period"):
+        join.parse_series({"format": join.SERIES_FORMAT, "series": [{"id": "s", "periods": raw}]})
+
+
 def test_a_program_takes_every_module_of_the_years_it_uses() -> None:
     declared = series(
         ("2025-10-01", "2026-09-30", [Y1]), ("2026-10-01", "2027-09-30", [Y2, Y3])

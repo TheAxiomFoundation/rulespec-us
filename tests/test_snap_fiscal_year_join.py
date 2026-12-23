@@ -216,6 +216,39 @@ def test_the_command_reads_the_declaration_and_records_the_join(tmp_path: Path, 
     assert metadata["provenance"]["dated_rule_joins"] == [record]
 
 
+def edited_corpus(tmp_path: Path, year: str, old: str, new: str) -> Path:
+    corpus = small_corpus(tmp_path)
+    module = corpus / f"us/policies/a/{year}.yaml"
+    assert old in module.read_text()
+    module.write_text(module.read_text().replace(old, new))
+    return corpus
+
+
+def test_a_joined_build_checks_the_values_it_rewrites(tmp_path: Path, engine: str) -> None:
+    corpus = edited_corpus(tmp_path, "y1", "formula: '298'", "formula: 0452")
+    with pytest.raises(RuntimeError, match="0452 can change"):
+        build(corpus, SMALL_SPEC, tmp_path / "out", engine, SMALL_SERIES)
+
+
+def test_a_program_that_defines_a_name_of_a_year_is_refused(tmp_path: Path, engine: str) -> None:
+    # `extra` is a parameter of the second year only. The engine would read it
+    # instead of the program's own rule, without a message.
+    own = {
+        "pattern": "derived_formula", "name": "extra", "effective_from": "2025-10-01",
+        "source": "test", "entity": "Household", "dtype": "Money",
+        "period": "Month", "unit": "USD", "formula": "50",
+    }
+    spec = {**SMALL_SPEC, "transformations": [own]}
+    with pytest.raises(RuntimeError, match=r"itself defines names of a joined series: \['extra'\]"):
+        build(small_corpus(tmp_path), spec, tmp_path / "out", engine, SMALL_SERIES)
+
+
+def test_a_missing_import_is_reported(tmp_path: Path, engine: str) -> None:
+    corpus = edited_corpus(tmp_path, "y1", "format:", "imports: [us:policies/absent]\nformat:")
+    with pytest.raises((RuntimeError, ValueError), match="policies/absent"):
+        build(corpus, SMALL_SPEC, tmp_path / "out", engine, SMALL_SERIES)
+
+
 def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> None:
     # By the engine; a composer after the pinned one refuses it first.
     refusal = "duplicate derived rule `amount`|is defined by two imported modules"
@@ -224,7 +257,8 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
 
 
 @pytest.mark.parametrize(
-    "text", ["a: 0777", "a: yes", "a: 1_000", "a: 1:30", "{1: 2, 1: 3}", "a: 0.12345678901234567890"]
+    "text", ["a: 0777", "a: yes", "a: 1_000", "a: 1:30", "{1: 2, 1: 3}", "a: 0.12345678901234567890",
+     "a: '1e3'", "a: '0o17'", 'a: !!int "0777"', "[{a: 0777}]", "{x: &x {b: 1}, a: {<<: *x}}"]
 )
 def test_a_value_that_a_rewrite_can_change_is_refused(tmp_path: Path, text: str) -> None:
     module = tmp_path / "module.yaml"

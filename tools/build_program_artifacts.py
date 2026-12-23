@@ -346,7 +346,11 @@ def refuse_scalars_a_rewrite_changes(source: Path) -> None:
     The engine reads YAML 1.2; the parser here reads 1.1. For example ``0777``
     is 777 there and 511 here, and ``yes`` is a string there and true here.
     """
-    pending = [yaml.compose(source.read_text(), Loader=yaml.SafeLoader)]
+    text = source.read_text()
+    for token in yaml.scan(text, Loader=yaml.SafeLoader):
+        if isinstance(token, yaml.TagToken):
+            raise RuntimeError(f"{source.name}:{token.start_mark.line + 1}: explicit YAML tag")
+    pending = [yaml.compose(text, Loader=yaml.SafeLoader)]
     while pending:
         node = pending.pop()
         if isinstance(node, yaml.MappingNode):
@@ -356,9 +360,13 @@ def refuse_scalars_a_rewrite_changes(source: Path) -> None:
             pending += [item for pair in node.value for item in pair]
         elif isinstance(node, yaml.SequenceNode):
             pending += node.value
-        elif isinstance(node, yaml.ScalarNode) and node.style is None:
+        elif isinstance(node, yaml.ScalarNode):
             kind, text = node.tag.rsplit(":", 1)[-1], node.value
             same = {
+                # A 1.2 number that the 1.1 writer leaves without its quotes.
+                "str": lambda: not re.fullmatch(
+                    r"[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+", text
+                ),
                 "int": lambda: re.fullmatch(r"-?(0|[1-9][0-9]*)", text),
                 "float": lambda: re.fullmatch(r"-?[0-9]+\.[0-9]+", text)
                 and Decimal(repr(float(text))) == Decimal(text),
@@ -434,7 +442,15 @@ def build_program(
         dataclasses.replace(corpus_state, modules={**corpus_state.modules, **replaced})
     )
     compose_spec(root, build, module_path, joined_state)
-    imports = yaml.safe_load(module_path.read_text()).get("imports") or []
+    composed = yaml.safe_load(module_path.read_text())
+    year_names = {
+        rule["name"] for target in join.payloads for rule in payloads[target].get("rules") or []
+    }
+    both = sorted(year_names & {rule.get("name") for rule in composed.get("rules") or []})
+    if both:
+        # The engine lets a parameter win over a derived rule with its name.
+        raise RuntimeError(f"the program itself defines names of a joined series: {both}")
+    imports = composed.get("imports") or []
     outside = sorted({dated_rule_join.module_id(item) for item in imports} - set(scope))
     if outside:
         # The join was decided on `scope`; a module outside it was not checked.
