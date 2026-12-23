@@ -4,7 +4,7 @@ Each case is one invented household. The expected amount comes from the law and
 the published fiscal year 2026 tables, computed by hand in the comment next to
 the case. It is never copied from the program's output.
 
-Eight known differences between the program and the law are here as strict
+Nine known differences between the program and the law are here as strict
 expected failures, with the CORRECT amount as the expectation. When a rule is
 fixed, its case passes, the strict mark fails the test, and the mark must be
 removed. The marks accept only ``KnownDifference``: a program that does not
@@ -481,7 +481,8 @@ AGREES = {
     "gross_income_at_the_limit": Household("75", facts={UNEARNED: "1696", SHELTER: "1500"}),
     # One dollar more: not eligible (7 CFR 273.9(a)(1)).
     "gross_income_over_the_limit": Household("0", eligible=False, facts={UNEARNED: "1697", SHELTER: "1500"}),
-    # Resources at the limit of 3,000, and one dollar more (7 CFR 273.8(b)).
+    # Resources at the limit of 3,000, and one dollar more (7 CFR 273.8(b)). The
+    # household is not in expanded categorical eligibility, which has no such test.
     "resources_at_the_limit": Household("298", facts={"snap_countable_financial_resources": "3000"}),
     "resources_over_the_limit": Household("0", eligible=False, facts={"snap_countable_financial_resources": "3001"}),
     # Costs 300, all proved: 300 - 35 = 265. 1,200 - 209 - 265 = 726. Half = 363,
@@ -492,15 +493,20 @@ AGREES = {
     # 20% of 1,500 = 300. 1,500 - 300 - 209 - 300 = 691. Half = 345.50, more than
     # the rent of 300. 30% of 691 = 207.3 -> 208. 546 - 208 = 338.
     "child_care": Household("338", people=({}, _child(10)), facts={EARNED: "1500", SHELTER: "300"}, care=CHILD_CARE),
-    # Applied on January 16: 298 x (31 - 16) / 30 = 149 (7 CFR 273.10(a)(1)(iii)).
+    # Applied on April 16: 298 x 15 / 30 = 149. April has 30 days, so the 30-day
+    # month and the exact month give the same amount (7 CFR 273.10(a)(1)(ii)).
     # The caller supplies the prorated amount.
     "first_month": Household(
-        "149", facts={"household_initial_month": True, "snap_initial_month_prorated_allotment": "149"}
+        "149",
+        facts={"household_initial_month": True, "snap_initial_month_prorated_allotment": "149"},
+        month=("2026-04-01", "2026-04-30"),
     ),
-    # Applied on January 30: 298 x 1 / 30 = 9.93 -> 9. A first month under 10 is
+    # Applied on April 30: 298 x 1 / 30 = 9.93 -> 9. A first month under 10 is
     # not paid (7 CFR 273.10(a)(1)(iii)(C), (e)(2)(ii)(B)).
     "first_month_under_ten_dollars": Household(
-        "0", facts={"household_initial_month": True, "snap_initial_month_prorated_allotment": "9"}
+        "0",
+        facts={"household_initial_month": True, "snap_initial_month_prorated_allotment": "9"},
+        month=("2026-04-01", "2026-04-30"),
     ),
     # The only member also gets SNAP elsewhere: not eligible (7 CFR 273.3(a)).
     "one_person_in_two_households": Household(
@@ -508,7 +514,8 @@ AGREES = {
         eligible=False,
         facts={"household_contains_individual_participating_in_more_than_one_household_or_project_area": True},
     ),
-    # Four months used, no work, no exemption (7 CFR 273.24(b)).
+    # Four months used, no work, no exemption, no waived area, not in the three
+    # additional months (7 CFR 273.24(b)).
     "work_time_limit_reached": Household("0", eligible=False, people=(_work(0, 0, "0", 4),)),
     # 80 hours in the month meet the requirement (7 CFR 273.24(a)(1)(i)).
     # 600 - 120 - 209 = 271; half = 135.50; 500 - 135.50 = 364.50; net 0.
@@ -540,15 +547,19 @@ def _differs(identifier: str, reason: str, case: Household):
 
 DIFFERS = [
     # 7 CFR 273.3(a): no person may take part in more than one household. The
-    # other two members stay eligible, and the household has two eligible
-    # members: 546.
+    # other two stay eligible: 546. The size is entered as 2, so D9 does not hide
+    # a fix of this rule.
     _differs(
         "D1",
         "one member in two households bars all members",
         Household(
             "546",
             people=({},) * 3,
-            facts={"household_contains_individual_participating_in_more_than_one_household_or_project_area": True},
+            facts={
+                "household_contains_individual_participating_in_more_than_one_household_or_project_area": True,
+                "household_size": 2,
+                "az_utility_allowance_participant_count": 2,
+            },
         ),
     ),
     # 7 CFR 273.7(b)(1)(vii), 7 USC 2015(d)(2)(E): 30 x the FEDERAL minimum wage =
@@ -606,7 +617,7 @@ DIFFERS = [
     ),
     # 7 CFR 273.24(b)(2): a person who would have worked 20 hours a week and
     # missed some for good cause, such as illness, meets the requirement if the
-    # absence is temporary and the job is kept. The program has no input for
+    # absence is temporary. The program has no input for
     # good cause, so this household looks like one that worked 60 hours.
     # Net 0, as in work_time_limit_met_by_80_hours: 298.
     _differs(
@@ -629,6 +640,13 @@ DIFFERS = [
             people=({}, _child(16)),
             facts={EARNED: "400", "snap_income_exclusions": "400", UNEARNED: "800"},
         ),
+    ),
+    # 7 CFR 273.11(c)(2)(iv): a member who reached the work time limit is not
+    # included in the household size. One eligible member without income: 298.
+    _differs(
+        "D9",
+        "a refused member still counts in the household size",
+        Household("298", people=({}, _work(0, 0, "0", 4))),
     ),
 ]
 
