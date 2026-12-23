@@ -24,6 +24,7 @@ repo root.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -36,6 +37,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+# This file is also loaded by path (tests, other tools), so its directory is
+# not always importable.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dated_rule_join  # noqa: E402
 
 MANIFEST_FORMAT_VERSION = 1
 # The compiled-artifact format generation this builder is known to work with.
@@ -297,6 +304,117 @@ def compose_spec(root: Path, build: SpecBuild, out_path: Path, corpus_state) -> 
     out_path.write_bytes(program.source)
 
 
+def spec_import_roots(spec) -> tuple[str, ...]:
+    """The module targets a ProgramSpec scopes, as axiom-compose reads them."""
+    state = spec.program.split("/", 1)[0]
+    prefixes = {"federal": state.split("-", 1)[0], "state": state}
+    return tuple(
+        path if ":" in path else f"{prefixes.get(scope, scope)}:{path.strip().strip('/')}"
+        for scope, paths in spec.import_scopes().items()
+        for path in paths
+    )
+
+
+def module_file(root: Path, target: str) -> Path:
+    jurisdiction, path = target.split(":", 1)
+    return root / jurisdiction / f"{path}.yaml"
+
+
+def corpus_modules(root: Path, corpus_state) -> dict[str, tuple[str, dict]]:
+    """Module target -> (its key in ``corpus_state``, its payload).
+
+    Composers before the country-monorepo loader (axiom-compose#16), the pinned
+    one among them, key ``us/policies/x.yaml`` as ``us:us/policies/x``. The
+    engine and every import call it ``us:policies/x``. The file tells which
+    module a key is.
+    """
+    found: dict[str, tuple[str, dict]] = {}
+    for key, module in corpus_state.modules.items():
+        prefix, path = key.split(":", 1)
+        for file in (root / prefix / f"{path}.yaml", root / f"{path}.yaml"):
+            if file.is_file():
+                jurisdiction, *rest = file.relative_to(root).with_suffix("").parts
+                found[f"{jurisdiction}:{'/'.join(rest)}"] = (key, module.payload)
+                break
+    return found
+
+
+def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
+    """Write the program's modules under ``stage``: the joined ones from their
+    payloads, every other one byte for byte from ``root``. An import without a
+    file is left out, so the engine reports it as it does for ``root``."""
+    for target in scope:
+        source, destination = module_file(root, target), module_file(stage, target)
+        if not source.is_file():
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if target in payloads:
+            destination.write_text(
+                yaml.safe_dump(dict(payloads[target]), sort_keys=False, width=4096)
+            )
+        else:
+            shutil.copyfile(source, destination)
+
+
+def build_program(
+    root: Path,
+    build: SpecBuild,
+    module_path: Path,
+    artifact_path: Path,
+    corpus_state,
+    engine_bin: str,
+    series: tuple = (),
+    modules: dict[str, tuple[str, dict]] | None = None,
+) -> tuple[str, list[dict]]:
+    """Compose and compile one spec; returns the engine version and the joins.
+
+    When the program's imports reach two periods of a series in
+    tools/dated-rule-series.json, the composer and the engine read a staged
+    copy of the corpus in which the same-named rules of those periods are one
+    dated rule (tools/dated_rule_join.py). Otherwise both read ``root``.
+    ``modules`` is ``corpus_modules(root, corpus_state)``, for a caller that
+    builds many programs.
+    """
+    from axiom_compose import load_spec, with_corpus_index
+
+    if modules is None:
+        modules = corpus_modules(root, corpus_state)
+    payloads = {target: payload for target, (_, payload) in modules.items()}
+    scope = dated_rule_join.import_closure(
+        spec_import_roots(load_spec(root / build.spec_path)), payloads
+    )
+    join = dated_rule_join.join_dated_rules(series, scope, payloads)
+    if join is None:
+        compose_spec(root, build, module_path, corpus_state)
+        return engine_compile(root, module_path, artifact_path, engine_bin), []
+
+    replaced = {
+        modules[target][0]: dataclasses.replace(
+            corpus_state.modules[modules[target][0]], payload=payload
+        )
+        for target, payload in join.payloads.items()
+    }
+    joined_state = with_corpus_index(
+        dataclasses.replace(corpus_state, modules={**corpus_state.modules, **replaced})
+    )
+    compose_spec(root, build, module_path, joined_state)
+    imports = yaml.safe_load(module_path.read_text()).get("imports") or []
+    outside = sorted({dated_rule_join.module_id(item) for item in imports} - set(scope))
+    if outside:
+        # The join was decided on `scope`; a module outside it was not checked.
+        raise RuntimeError(f"composed imports are outside the joined scope: {outside}")
+    country = build.jurisdiction.split("-", 1)[0]
+    stage = module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+    stage_joined_corpus(root, stage, scope, join.payloads)
+    engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
+    for entry in join.report:
+        for period in entry["periods"]:
+            period["modules"] = {
+                target: sha256_file(module_file(root, target)) for target in period["modules"]
+            }
+    return engine_version, list(join.report)
+
+
 def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) -> str:
     """Run the engine compiler; returns its reported engine_version."""
     env = dict(os.environ, AXIOM_RULESPEC_REPO_ROOTS=str(root))
@@ -347,6 +465,7 @@ def main() -> int:
 
     builds = discover_specs(root)
     allowlist = load_allowlist(root)
+    series = dated_rule_join.load_series(root)
     corpus = corpus_provenance(root)
     composer = composer_version()
     toolchain = validation_toolchain(root)
@@ -400,6 +519,7 @@ def main() -> int:
 
     print("Loading shared RuleSpec corpus", flush=True)
     corpus_state = load_corpus_from_roots([root]) if builds else None
+    modules = corpus_modules(root, corpus_state) if builds else {}
 
     for build in builds:
         spec_rel = str(build.spec_path)
@@ -407,8 +527,9 @@ def main() -> int:
         artifact_path = workdir / f"{build.artifact_name}.compiled.json"
         try:
             print(f"BUILD {spec_rel}", flush=True)
-            compose_spec(root, build, module_path, corpus_state)
-            engine_version = engine_compile(root, module_path, artifact_path, engine_bin)
+            engine_version, dated_joins = build_program(
+                root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules
+            )
         except Exception as error:
             message = str(error).splitlines()[0][:200]
             if spec_rel in allowlist:
@@ -444,6 +565,8 @@ def main() -> int:
             "engine_version": engine_version,
             "compat": compat,
         }
+        if dated_joins:
+            provenance["dated_rule_joins"] = dated_joins
         stamp_provenance(artifact_path, provenance)
 
         shutil.copy2(module_path, dist / module_path.name)
@@ -466,6 +589,7 @@ def main() -> int:
                     "parameters": len(program.get("parameters", [])),
                     "relations": len(program.get("relations", [])),
                 },
+                **({"dated_rule_joins": dated_joins} if dated_joins else {}),
             }
         )
         print(
