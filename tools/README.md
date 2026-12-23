@@ -36,6 +36,18 @@ AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/build_program_artifacts.py           # writes dist/
 ```
 
+## One program, two fiscal years
+
+A yearly document (a SNAP COLA memo) is its own module per year, with the same
+rule names. `.axiom/dated-rule-series.json` declares which modules are the years
+of one document. When a program's imports reach two of those years, the build
+joins the same-named rules into one rule with dated versions, in a staged copy
+of the corpus; no file in the repository changes. `tools/dated_rule_join.py`
+states the rule and every refusal. A program that reaches one year is built as
+before. The manifest entry and `metadata.provenance` of a joined artifact carry
+`dated_rule_joins`: the periods, the sha256 of each member module, the joined
+names and the rules carried forward.
+
 ## Check the January 2026 Colorado SNAP direct output
 
 Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
