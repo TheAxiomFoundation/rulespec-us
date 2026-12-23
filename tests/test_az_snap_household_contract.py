@@ -5,10 +5,15 @@ the published fiscal year 2026 tables, computed by hand in the comment next to
 the case. It is never copied from the program's output.
 
 Nine known differences between the program and the law are here as strict
-expected failures, with the CORRECT amount as the expectation. When a rule is
-fixed, its case passes, the strict mark fails the test, and the mark must be
-removed. The marks accept only ``KnownDifference``: a program that does not
-compile, rejects an input or gives no answer fails the test.
+expected failures. Each has two amounts: the CORRECT amount, which is the
+expectation, and ``defect_gives``, the amount that the named defect leads to.
+Only an answer equal to ``defect_gives`` counts as the known difference. The
+correct answer fails the strict mark, and then the mark must be removed. Every
+other answer, a program that does not compile and a rejected input fail the test.
+
+A fix can add an input. ``test_every_input_is_listed`` then fails. Add the
+input to ``SLOTS`` and also set it in the cases that need it: a fact about
+double participation in D1, a good reason in D6, excluded earnings in D8.
 
 Published amounts, October 2025 to September 2026, 48 States:
 
@@ -19,7 +24,7 @@ Published amounts, October 2025 to September 2026, 48 States:
     shelter limit       744, no elderly or disabled member
     gross income limit  1: 1,696   2: 2,292   3: 2,888   4: 3,483
     net income limit    1: 1,305   2: 1,763   3: 2,221   4: 2,680
-    resource limit      3,000
+    resource limit      3,000, no elderly or disabled member
         (USDA FY 2026 COLA memorandum and income eligibility standards)
     Arizona heating and cooling utility allowance   1 to 3 people: 323   4: 438
         (Arizona manual FAA6, utility allowance current amount)
@@ -50,8 +55,7 @@ MEMBER_RELATIONS = (
     "us:policies/usda/snap/state-plan-composition#relation.member_of_household",
 )
 
-# Every input the two outputs read. The engine rejects a missing input and an
-# unknown input, so a change of the program's inputs fails here.
+# Every input that the two outputs can read in fiscal year 2026.
 SLOTS: dict[str, dict[str, tuple[str, ...]]] = {
     "Household": {
         "us-az:policies/des/faa5/na-categorical-eligibility/categorical-eligibility-benefit-calculation": (
@@ -320,6 +324,7 @@ EARNED = "snap_gross_monthly_earned_income"
 UNEARNED = "snap_total_monthly_unearned_income"
 SHELTER = "household_shelter_costs_incurred"
 DISABLED = "snap_member_is_elderly_or_disabled"
+EXPANDED = {"budgetary_unit_is_considered_for_na_expanded_categorical_eligibility": True}
 
 
 @dataclass(frozen=True)
@@ -330,14 +335,15 @@ class Household:
     facts: dict = field(default_factory=dict)
     care: dict = field(default_factory=dict)
     month: tuple[str, str] = ("2026-01-01", "2026-01-31")
+    defect_gives: str | None = None  # known differences only; "0" means not eligible
 
 
 class KnownDifference(AssertionError):
-    """The program answered, and the answer is not the amount the law gives."""
+    """The program gave the amount that the named defect leads to."""
 
 
 def _child(age: int, **facts: object) -> dict:
-    return {"member_age": age, "student_age": age, **facts}
+    return {"member_age": age, "student_age": age, "member_is_under_age_eighteen": True, **facts}
 
 
 def _heating_bill() -> dict:
@@ -391,7 +397,11 @@ def _answer(compiled, case: Household) -> tuple[bool, Decimal]:  # noqa: F811
     binary, artifact, _ = compiled
     interval = {"start": case.month[0], "end": case.month[1]}
     size = len(case.people)
-    sizes = {"household_size": size, "az_utility_allowance_participant_count": size}
+    sizes = {
+        "household_size": size,
+        "az_utility_allowance_participant_count": size,
+        "budgetary_unit_has_participant_who_is_elderly_or_has_disability": any(p.get(DISABLED) for p in case.people),
+    }
     entities = [("Household", "h", {**sizes, **HOUSEHOLD_FACTS, **case.facts}), ("Payment", "h", case.care)]
     entities += [("Person", f"p{i}", {**PERSON_FACTS, **person}) for i, person in enumerate(case.people)]
 
@@ -517,22 +527,22 @@ AGREES = {
     # Four months used, no work, no exemption, no waived area, not in the three
     # additional months (7 CFR 273.24(b)).
     "work_time_limit_reached": Household("0", eligible=False, people=(_work(0, 0, "0", 4),)),
-    # 80 hours in the month meet the requirement (7 CFR 273.24(a)(1)(i)).
+    # 20 hours a week, 80 in the month, meet the requirement (7 CFR
+    # 273.24(a)(1)(i)). The monthly earnings are a stated fact.
     # 600 - 120 - 209 = 271; half = 135.50; 500 - 135.50 = 364.50; net 0.
     "work_time_limit_met_by_80_hours": Household(
         "298", people=(_work(20, 80, "150", 4),), facts={EARNED: "600", SHELTER: "500"}
     ),
-    # Expanded categorical eligibility in February 2026, limit 185%. The gross
-    # income 2,400 is under 2,413. The formula gives less than 24, so the
-    # minimum of 24 applies.
+    # Expanded categorical eligibility until February 2026: 185 percent, one person
+    # 2,413 (Arizona manual FAA6, expanded categorical eligibility standard).
+    # 2,400 - 209 = 2,191; half = 1,095.50; shelter 404.50; net 1,786.50. 30% is
+    # more than 298, so the minimum of 24 applies.
     "expanded_categorical_february": Household(
-        "24",
-        facts={
-            UNEARNED: "2400",
-            SHELTER: "1500",
-            "budgetary_unit_is_considered_for_na_expanded_categorical_eligibility": True,
-        },
-        month=("2026-02-01", "2026-02-28"),
+        "24", facts={UNEARNED: "2400", SHELTER: "1500", **EXPANDED}, month=("2026-02-01", "2026-02-28")
+    ),
+    # 2,500 is over 2,413 and under the 2,610 that starts in March.
+    "expanded_categorical_february_over_the_limit": Household(
+        "0", eligible=False, facts={UNEARNED: "2500", SHELTER: "1500", **EXPANDED}, month=("2026-02-01", "2026-02-28")
     ),
 }
 
@@ -560,6 +570,7 @@ DIFFERS = [
                 "household_size": 2,
                 "az_utility_allowance_participant_count": 2,
             },
+            defect_gives="0",
         ),
     ),
     # 7 CFR 273.7(b)(1)(vii), 7 USC 2015(d)(2)(E): 30 x the FEDERAL minimum wage =
@@ -574,6 +585,7 @@ DIFFERS = [
             "197",
             people=({**_work(15, 60, "300", 4), "federal_or_state_minimum_wage": "15.15"},),
             facts={EARNED: "1290", SHELTER: "900"},
+            defect_gives="0",
         ),
     ),
     # Arizona manual FAA5 categorical eligibility blocks 5 and 8, FAA6 200 percent
@@ -585,26 +597,31 @@ DIFFERS = [
         "the categorical income limit stays at 185 percent after February 2026",
         Household(
             "24",
-            facts={
-                UNEARNED: "2500",
-                SHELTER: "1500",
-                "budgetary_unit_is_considered_for_na_expanded_categorical_eligibility": True,
-            },
+            facts={UNEARNED: "2500", SHELTER: "1500", **EXPANDED},
             month=("2026-04-01", "2026-04-30"),
+            defect_gives="0",
         ),
     ),
     # Arizona manual FAA5 medical expenses block 14: at least 35.01 proved gives
     # the standard deduction of 145. 1,200 - 209 - 145 = 846. Half = 423, more
-    # than the rent. 30% = 253.8 -> 254. 298 - 254 = 44.
+    # than the rent. 30% = 253.8 -> 254. 298 - 254 = 44. Without a deduction:
+    # 991; 30% = 297.3 -> 298; the minimum of 24. The module test for
+    # rulespec-us#2390 pins the same defect and changes with it.
     _differs(
         "D4",
         "no medical deduction when only a part of the costs is proved",
-        Household("44", people=(ELDERLY,), facts={UNEARNED: "1200", SHELTER: "300", **_medical("300", "100")}),
+        Household(
+            "44",
+            people=(ELDERLY,),
+            facts={UNEARNED: "1200", SHELTER: "300", **_medical("300", "100")},
+            defect_gives="24",
+        ),
     ),
     # Arizona manual FAA5 medical expenses block 6, 7 CFR 273.9(d)(4): attendant
     # care that is a medical cost is deducted once, as a medical cost.
     # 1,500 - 300 - 209 - 265 = 726. Half = 363, more than the rent.
-    # 30% = 217.8 -> 218. 546 - 218 = 328.
+    # 30% = 217.8 -> 218. 546 - 218 = 328. Deducted twice: 726 - 300 = 426; half =
+    # 213; shelter 87; net 339; 101.7 -> 102; 546 - 102 = 444.
     _differs(
         "D5",
         "care of a disabled child is deducted twice",
@@ -613,25 +630,33 @@ DIFFERS = [
             people=({}, _child(10, **{DISABLED: True})),
             facts={EARNED: "1500", SHELTER: "300", **_medical("300", "300")},
             care={**CHILD_CARE, "expense_is_medical_expense": True},
+            defect_gives="444",
         ),
     ),
     # 7 CFR 273.24(b)(2): a person who would have worked 20 hours a week and
     # missed some for good cause, such as illness, meets the requirement if the
     # absence is temporary. The program has no input for
-    # good cause, so this household looks like one that worked 60 hours.
+    # good cause, so the case cannot state it yet: set it here when it can.
     # Net 0, as in work_time_limit_met_by_80_hours: 298.
     _differs(
         "D6",
         "no good cause for missed work hours",
-        Household("298", people=(_work(15, 60, "150", 4),), facts={EARNED: "600", SHELTER: "500"}),
+        Household(
+            "298", people=(_work(15, 60, "150", 4),), facts={EARNED: "600", SHELTER: "500"}, defect_gives="0"
+        ),
     ),
     # 7 USC 2012(u)(2)(I): the increase for further people stops at 200 percent of
     # the four-person amount. 1,789 + 2 x 994 = 3,777; 10 x 218 would be 2,180,
-    # more than 1,988.
-    _differs("D7", "no limit on the maximum allotment for 18 people", Household("3777", people=({},) * 18)),
+    # more than 1,988. Without the limit: 1,789 + 2,180 = 3,969.
+    _differs(
+        "D7",
+        "no limit on the maximum allotment for 18 people",
+        Household("3777", people=({},) * 18, defect_gives="3969"),
+    ),
     # 7 CFR 273.9(d)(2), 7 USC 2014(e)(2)(A): excluded earnings get no earned
     # income deduction. The student's 400 is excluded (7 CFR 273.9(c)(7)).
-    # 800 - 209 = 591. 30% = 177.3 -> 178. 546 - 178 = 368.
+    # 800 - 209 = 591. 30% = 177.3 -> 178. 546 - 178 = 368. With 20% of 400 = 80
+    # deducted: 511; 153.3 -> 154; 546 - 154 = 392.
     _differs(
         "D8",
         "excluded earnings get the 20 percent deduction",
@@ -639,29 +664,65 @@ DIFFERS = [
             "368",
             people=({}, _child(16)),
             facts={EARNED: "400", "snap_income_exclusions": "400", UNEARNED: "800"},
+            defect_gives="392",
         ),
     ),
     # 7 CFR 273.11(c)(2)(iv): a member who reached the work time limit is not
     # included in the household size. One eligible member without income: 298.
+    # The program itself decides who is refused, so the caller gives the number of
+    # all members, 2, which leads to 546.
     _differs(
         "D9",
         "a refused member still counts in the household size",
-        Household("298", people=({}, _work(0, 0, "0", 4))),
+        Household("298", people=({}, _work(0, 0, "0", 4)), defect_gives="546"),
     ),
 ]
 
 
-def _check(compiled, case: Household) -> None:  # noqa: F811
-    answer = _answer(compiled, case)
-    if answer != (case.eligible, Decimal(case.benefit)):
-        raise KnownDifference(f"program: {answer}; law: {(case.eligible, case.benefit)}")
+def _inputs_read(program: dict) -> set[str]:
+    """The inputs that the two outputs can reach through rules in force in 2026."""
+    rules = {rule["name"]: rule for rule in program["derived"]}
+    inputs, seen, todo = set(), set(), ["snap_eligible", "snap_benefit"]
+
+    def walk(node: object) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            if (node.get("effective_to") or "9999") < "2026":
+                return
+            if node.get("kind") == "input":
+                inputs.add(node["name"].rpartition("#input.")[2])
+            elif node.get("kind") == "derived":
+                todo.append(node["name"].rpartition("#")[2])
+            for item in node.values():
+                walk(item)
+
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            walk(rules[name])
+    return inputs
+
+
+def test_every_input_is_listed(compiled) -> None:  # noqa: F811
+    """The engine reports a missing input only when a case reaches it."""
+    _, artifact, _ = compiled
+    listed = {name for slots in SLOTS.values() for names in slots.values() for name in names}
+    read = _inputs_read(json.loads(artifact.read_text())["program"])
+    assert read == listed, f"new: {sorted(read - listed)}; gone: {sorted(listed - read)}; see the module docstring"
 
 
 @pytest.mark.parametrize("case", AGREES.values(), ids=AGREES)
 def test_household_gets_the_amount_the_law_gives(compiled, case: Household) -> None:  # noqa: F811
-    _check(compiled, case)
+    assert _answer(compiled, case) == (case.eligible, Decimal(case.benefit))
 
 
 @pytest.mark.parametrize("case", DIFFERS)
 def test_known_difference(compiled, case: Household) -> None:  # noqa: F811
-    _check(compiled, case)
+    answer = _answer(compiled, case)
+    if answer == (case.defect_gives != "0", Decimal(case.defect_gives)):
+        raise KnownDifference(f"program: {answer}; law: {case.benefit}")
+    if answer != (case.eligible, Decimal(case.benefit)):
+        pytest.fail(f"neither the law nor the known defect: {answer}; law: {case.benefit}")
