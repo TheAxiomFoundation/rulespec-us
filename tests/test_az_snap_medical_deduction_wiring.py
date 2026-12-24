@@ -39,6 +39,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -46,6 +47,10 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import build_program_artifacts as builder  # noqa: E402
+import dated_rule_join as join  # noqa: E402
+
 SPEC = ROOT / "programs/us-az/snap/fy-2026.yaml"
 AZ_SCOPE = "policies/des/faa5/na-medical-expenses-and-deduction/medical-deduction"
 AZ_ID = f"us-az:{AZ_SCOPE}"
@@ -230,20 +235,18 @@ def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, str]
     if binary is None:
         _missing("no axiom-rules-engine binary (set AXIOM_RULES_ENGINE_BIN)")
     tmp_path = tmp_path_factory.mktemp("az-snap")
-    corpus = compose.load_corpus_from_roots([ROOT])
-    program = compose.compose(compose.load_spec(SPEC), corpus)
-    module = tmp_path / "az-snap.rulespec.yaml"
-    module.write_bytes(program.source)
     artifact = tmp_path / "az-snap.compiled.json"
-    result = subprocess.run(
-        [str(binary), "compile", "--program", str(module), "--output", str(artifact)],
-        capture_output=True,
-        text=True,
-        timeout=600,
-        cwd=tmp_path,
-        env=dict(os.environ, AXIOM_RULESPEC_REPO_ROOTS=str(ROOT)),
+    # The program build, so a spec that scopes two fiscal years is joined here
+    # as it is in the published artifact (tools/dated_rule_join.py).
+    builder.build_program(
+        ROOT,
+        next(item for item in builder.discover_specs(ROOT) if ROOT / item.spec_path == SPEC),
+        tmp_path / "az-snap.rulespec.yaml",
+        artifact,
+        compose.load_corpus_from_roots([ROOT]),
+        str(binary),
+        join.load_series(ROOT),
     )
-    assert result.returncode == 0, result.stderr or result.stdout
     output = next(
         rule.get("id", rule["name"])
         for rule in json.loads(artifact.read_text())["program"]["derived"]

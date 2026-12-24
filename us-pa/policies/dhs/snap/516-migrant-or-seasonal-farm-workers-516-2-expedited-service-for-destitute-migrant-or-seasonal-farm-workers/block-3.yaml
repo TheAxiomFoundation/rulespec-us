@@ -1,0 +1,123 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+    source_sha256: 8e73d9582582db76c329e414a20f9788af7caeff390845fef906fcceb645f788
+  summary: |-
+    A terminated source of income is income that stopped before the application date and is not expected again from the same source, no matter the amount of the terminated income.
+    The CAO must count the actual amount of any terminated income received in the month of application when determining eligibility and benefit amount.
+inputs:
+  - name: source_income_stopped_before_application
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: source_income_received_monthly_or_more_frequently
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: same_source_income_expected_from_application_through_next_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: same_source_income_expected_in_next_payment_month
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: actual_source_income_received_in_application_month
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: household_has_no_other_application_month_income
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: terminated_income_source
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 516.2, terminated-source definition and both payment-frequency cases
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: income that stopped before the application date
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: The household receives income monthly or more frequently and does not expect income from the same source from the application date through the next month.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: The household receives income less often than monthly and does not expect income from the same source in the next payment month.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          source_income_stopped_before_application
+          and (
+            (
+              source_income_received_monthly_or_more_frequently
+              and not same_source_income_expected_from_application_through_next_month
+            )
+            or (
+              not source_income_received_monthly_or_more_frequently
+              and not same_source_income_expected_in_next_payment_month
+            )
+          )
+  - name: counted_terminated_income
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Pennsylvania SNAP Handbook 516.2, actual terminated income in application month
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: The CAO must count the actual amount of any terminated income received in the month of application when determining eligibility and benefit amount.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if terminated_income_source: actual_source_income_received_in_application_month else: 0
+  - name: destitute_due_to_only_terminated_income
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Pennsylvania SNAP Handbook 516.2, weekly-pay and quarterly-income examples
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: The only income for the month is from a terminated source
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: The household is destitute.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/516-migrant-or-seasonal-farm-workers-516-2-expedited-service-for-destitute-migrant-or-seasonal-farm-workers/block-3
+              excerpt: If a payment is not expected in July, the income is from a terminated source, and the household is destitute in July.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          terminated_income_source
+          and household_has_no_other_application_month_income

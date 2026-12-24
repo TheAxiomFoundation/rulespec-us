@@ -1,0 +1,95 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Verify:
+
+    previously unreported medical expenses, and
+
+    changes in medical expenses of more than $25.
+
+    Process the renewal without the deduction if required verification is not submitted prior to the end of the processing time period.
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/medicalexpenses/block-9
+    source_sha256: f48edede5bb67f35255c3f234fb61c0808f41207469f76c6f8a5b877f6a33096
+  proof_validation:
+    required: true
+inputs:
+  - name: has_previously_unreported_medical_expenses
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: medical_expense_change_magnitude
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: is_renewal
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: required_medical_expense_verification_submitted_before_processing_period_end
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: medical_expense_change_verification_threshold
+    kind: parameter
+    dtype: Money
+    unit: USD
+    source: Connecticut SNAP Policy Manual, Medical Expenses, block-9, verification threshold
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: amount
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/medicalexpenses/block-9
+              excerpt: changes in medical expenses of more than $25.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          25
+  - name: medical_expense_verification_required
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Medical Expenses, block-9, Verify list
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/medicalexpenses/block-9
+              excerpt: |-
+                Verify:
+
+                previously unreported medical expenses, and
+
+                changes in medical expenses of more than $25.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          has_previously_unreported_medical_expenses
+          or medical_expense_change_magnitude > medical_expense_change_verification_threshold
+  - name: renewal_must_be_processed_without_medical_expense_deduction
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Medical Expenses, block-9, renewal processing sentence
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/medicalexpenses/block-9
+              excerpt: Process the renewal without the deduction if required verification is not submitted prior to the end of the processing time period.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          is_renewal
+          and medical_expense_verification_required
+          and not required_medical_expense_verification_submitted_before_processing_period_end
