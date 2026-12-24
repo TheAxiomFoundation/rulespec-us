@@ -1,0 +1,120 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+    source_sha256: 5c63b37268cc6cb421a79b9113b1ee5df3e5a03e08ff063ba9a9fc6588de76c0
+  summary: |-
+    The household may appeal the amount of restored benefits , the denial of restored benefits, or any action taken by the CAO to restore benefits. The household must file the appeal within 90 days from the date of the notice.
+    Pending a fair hearing decision, the CAO must restore benefits the household was eligible to receive.
+    If the fair hearing decision is favorable to the household, the CAO must restore benefits under the terms of the hearing decision.
+    If the household appeals the CAO decision that it is not entitled to restored benefits, the CAO must not provide restored benefits while waiting for the hearing decision.
+inputs:
+  - name: days_from_notice_to_appeal
+    entity: Household
+    dtype: Integer
+    period: Day
+  - name: awaiting_fair_hearing_decision
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: appeal_challenges_decision_of_no_restoration_entitlement
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: benefits_household_was_eligible_to_receive
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Day
+  - name: fair_hearing_decision_favorable
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: restoration_amount_under_hearing_decision
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Day
+rules:
+  - name: appeal_deadline_days
+    kind: parameter
+    dtype: Integer
+    source: Pennsylvania SNAP Handbook 581.6, appeal filing deadline
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+              excerpt: The household must file the appeal within 90 days from the date of the notice.
+    versions:
+      - effective_from: '2012-03-01'
+        formula: |-
+          90
+  - name: appeal_filed_within_deadline
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Pennsylvania SNAP Handbook 581.6, appeal filing deadline; 7 CFR § 273.17(c)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+              excerpt: The household must file the appeal within 90 days from the date of the notice.
+    versions:
+      - effective_from: '2012-03-01'
+        formula: |-
+          days_from_notice_to_appeal <= appeal_deadline_days
+  - name: benefits_to_restore_pending_hearing
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Day
+    source: Pennsylvania SNAP Handbook 581.6, pending decision and denial appeals; 7 CFR § 273.17(c)(1)–(2)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+              excerpt: Pending a fair hearing decision, the CAO must restore benefits the household was eligible to receive.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+              excerpt: If the household appeals the CAO decision that it is not entitled to restored benefits, the CAO must not provide restored benefits while waiting for the hearing decision.
+    versions:
+      - effective_from: '2012-03-01'
+        formula: |-
+          if awaiting_fair_hearing_decision:
+            if appeal_challenges_decision_of_no_restoration_entitlement: 0
+            else: benefits_household_was_eligible_to_receive
+          else: 0
+  - name: benefits_to_restore_under_favorable_hearing_decision
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Day
+    source: Pennsylvania SNAP Handbook 581.6, favorable hearing decision; 7 CFR § 273.17(c)(1)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-pa/manual/dhs/snap/581-restoring-benefits-581-6-disputed-benefits/block-1
+              excerpt: If the fair hearing decision is favorable to the household, the CAO must restore benefits under the terms of the hearing decision.
+    versions:
+      - effective_from: '2012-03-01'
+        formula: |-
+          if fair_hearing_decision_favorable: restoration_amount_under_hearing_decision else: 0
