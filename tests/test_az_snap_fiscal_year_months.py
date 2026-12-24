@@ -1,18 +1,21 @@
 """Arizona SNAP: every month of fiscal year 2026 keeps its answers.
 
-A module can be replaced by one with a later start date. The answer for today
-stays right, and an earlier month can break in two ways without a sign:
+A module can be replaced by one with a later start date. The household contract
+asks only for the months that its cases name, mostly February. The other months
+can break in two ways:
 
 * A parameter with a later start has no value for the earlier month, and the
   program gives no answer.
 * A derived rule with one version has no start date in the compiled program of
   the artifact engine that ``.axiom/workflow-toolchain.toml`` pins. Its new
-  formula then also answers the earlier month.
+  formula then also answers the earlier month. The contract finds this too,
+  where the formula moves an answer of its own months.
 
 So each household of ``test_az_snap_household_contract.AGREES`` is computed for
 each month from October 2025 to September 2026, and must get the amount that
 the contract states. The published amounts and the rules that these households
-need are the same in all twelve months, with one exception, ``UNTIL``.
+need are the same in all twelve months, with one exception, ``UNTIL``. The
+regular amounts are the expected ones for November 2025 too.
 
 A change can be right, when the earlier answers were wrong. Then the change
 adds the household to ``DEPARTURES`` under each month, with the reviewed
