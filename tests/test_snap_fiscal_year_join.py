@@ -226,7 +226,7 @@ def edited_corpus(tmp_path: Path, year: str, old: str, new: str) -> Path:
 
 def test_a_joined_build_checks_the_values_it_rewrites(tmp_path: Path, engine: str) -> None:
     corpus = edited_corpus(tmp_path, "y1", "formula: '298'", "formula: 0452")
-    with pytest.raises(RuntimeError, match="0452 can change"):
+    with pytest.raises(join.DatedRuleJoinError, match="0452 can change"):
         build(corpus, SMALL_SPEC, tmp_path / "out", engine, SMALL_SERIES)
 
 
@@ -263,8 +263,8 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
 def test_a_value_that_a_rewrite_can_change_is_refused(tmp_path: Path, text: str) -> None:
     module = tmp_path / "module.yaml"
     module.write_text(text)
-    with pytest.raises(RuntimeError, match=r"module.yaml:1: "):
-        builder.refuse_scalars_a_rewrite_changes(module)
+    with pytest.raises(join.DatedRuleJoinError, match=r"module.yaml:1: "):
+        join.refuse_scalars_a_rewrite_changes(module)
 
 
 # --- Arizona SNAP on the fiscal 2026 and fiscal 2027 modules ----------------
