@@ -1,0 +1,106 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-de/regulation/title-16/4000-financial-responsibility/4003.2
+    source_sha256: 4bed53f511ec1f2fd2b3b86e62bc335439fee0f6cb47c208e3da3a08f7599621
+  summary: |-
+    All of the income of a parent who lives in the home and who is not a recipient of TANF, GA, or SSI, but whose child receives TANF or GA is attributable to the child and budgeted. Disregards are deducted from the parents' income.
+inputs:
+  - name: parent_lives_in_home
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: parent_receives_tanf
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: parent_receives_ga
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: parent_receives_ssi
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: child_receives_tanf
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: child_receives_ga
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: parent_income
+    entity: Person
+    dtype: Money
+    period: Month
+  - name: parent_income_disregards
+    entity: Person
+    dtype: Money
+    period: Month
+rules:
+  - name: parent_income_attribution_applies
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: Delaware Administrative Code Title 16, 4003.2
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-de/regulation/title-16/4000-financial-responsibility/4003.2
+              excerpt: All of the income of a parent who lives in the home and who is not a recipient of TANF, GA, or SSI, but whose child receives TANF or GA is attributable to the child and budgeted.
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          parent_lives_in_home
+          and not parent_receives_tanf
+          and not parent_receives_ga
+          and not parent_receives_ssi
+          and (child_receives_tanf or child_receives_ga)
+  - name: parent_income_attributable_to_child
+    kind: derived
+    entity: Person
+    dtype: Money
+    period: Month
+    source: Delaware Administrative Code Title 16, 4003.2, first sentence
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/4000-financial-responsibility/4003.2
+              excerpt: All of the income of a parent who lives in the home and who is not a recipient of TANF, GA, or SSI, but whose child receives TANF or GA is attributable to the child and budgeted.
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          if parent_income_attribution_applies: parent_income else: 0
+  - name: budgeted_parent_income
+    kind: derived
+    entity: Person
+    dtype: Money
+    period: Month
+    source: Delaware Administrative Code Title 16, 4003.2, both sentences
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-de/regulation/title-16/4000-financial-responsibility/4003.2
+              excerpt: All of the income of a parent who lives in the home and who is not a recipient of TANF, GA, or SSI, but whose child receives TANF or GA is attributable to the child and budgeted.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/4000-financial-responsibility/4003.2
+              excerpt: Disregards are deducted from the parents' income.
+    versions:
+      - effective_from: '0001-01-01'
+        formula: |-
+          if parent_income_attribution_applies: parent_income_attributable_to_child - parent_income_disregards else: 0

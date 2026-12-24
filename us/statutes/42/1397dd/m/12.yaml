@@ -1,0 +1,104 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us/statute/42/1397dd/m/12
+    source_sha256: f15d988be544a363409ff48d181eba9f38f1443563bdccb32116ee29acf04077
+  summary: |-
+    If a State, commonwealth, or territory receives payment for a fiscal year (beginning with fiscal year 2021) under subsection (a) of section 1397ee of this title for expenditures that are subject to the enhanced FMAP specified under subsection (c)(12) of such section, the amount of the allotment determined for the State, commonwealth, or territory under this subsection—
+inputs:
+  - name: fiscal_year_is_within_adjustment_period
+    entity: ChipAllotmentRecipient
+    dtype: Boolean
+    period: Year
+  - name: receives_payment_under_section_1397ee_a_for_expenditures_subject_to_enhanced_fmap_under_section_1397ee_c_12
+    entity: ChipAllotmentRecipient
+    dtype: Boolean
+    period: Year
+  - name: allotment_before_vaccine_adjustment
+    entity: ChipAllotmentRecipient
+    dtype: Money
+    unit: USD
+    period: Year
+  - name: projected_plan_or_waiver_vaccine_and_administration_expenditures_described_in_section_1396d_a_4_E
+    entity: ChipAllotmentRecipient
+    dtype: Money
+    unit: USD
+    period: Year
+  - name: actual_expenditures_available_in_subsequent_fiscal_year
+    entity: ChipAllotmentRecipient
+    dtype: Boolean
+    period: Year
+  - name: actual_plan_or_waiver_vaccine_and_administration_expenditures_described_in_section_1396d_a_4_E
+    entity: ChipAllotmentRecipient
+    dtype: Money
+    unit: USD
+    period: Year
+rules:
+  - name: vaccine_allotment_adjustment_applies
+    kind: derived
+    entity: ChipAllotmentRecipient
+    dtype: Judgment
+    period: Year
+    source: 42 USC 1397dd(m)(12)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us/statute/42/1397dd/m/12
+              excerpt: "If a State, commonwealth, or territory receives payment for a fiscal year (beginning with fiscal year 2021) under subsection (a) of section 1397ee of this title for expenditures that are subject to the enhanced FMAP specified under subsection (c)(12) of such section, the amount of the allotment determined for the State, commonwealth, or territory under this subsection—"
+    versions:
+      - effective_from: '2020-10-01'
+        formula: |-
+          fiscal_year_is_within_adjustment_period
+          and receives_payment_under_section_1397ee_a_for_expenditures_subject_to_enhanced_fmap_under_section_1397ee_c_12
+  - name: allotment_with_projected_vaccine_adjustment
+    kind: derived
+    entity: ChipAllotmentRecipient
+    dtype: Money
+    unit: USD
+    period: Year
+    source: 42 USC 1397dd(m)(12)(A)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/statute/42/1397dd/m/12
+              excerpt: "(A) for such fiscal year shall be increased by the projected expenditures for such year by the State, commonwealth, or territory under the State child health plan (or a waiver of such plan) for vaccines described in section 1396d(a)(4)(E) of this title (and the administration of such vaccines); and"
+    versions:
+      - effective_from: '2020-10-01'
+        formula: |-
+          if vaccine_allotment_adjustment_applies:
+            allotment_before_vaccine_adjustment + projected_plan_or_waiver_vaccine_and_administration_expenditures_described_in_section_1396d_a_4_E
+          else:
+            allotment_before_vaccine_adjustment
+  - name: allotment_after_vaccine_expenditure_reconciliation
+    kind: derived
+    entity: ChipAllotmentRecipient
+    dtype: Money
+    unit: USD
+    period: Year
+    source: 42 USC 1397dd(m)(12)(B)(i)–(ii)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us/statute/42/1397dd/m/12
+              excerpt: "(B) once actual expenditures are available in the subsequent fiscal year, the fiscal year allotment that was adjusted by the amount described in subparagraph (A) shall be adjusted on the basis of the difference between— (i) such projected amount of expenditures described in subparagraph (A) for such fiscal year described in such subparagraph by the State, commonwealth, or territory; and (ii) the actual amount of expenditures for such fiscal year described in subparagraph (A) by the State, commonwealth, or territory under the State child health plan (or waiver of such plan) for vaccines described in section 1396d(a)(4)(E) of this title (and the administration of such vaccines)."
+    versions:
+      - effective_from: '2020-10-01'
+        formula: |-
+          if vaccine_allotment_adjustment_applies:
+            if actual_expenditures_available_in_subsequent_fiscal_year:
+              allotment_with_projected_vaccine_adjustment - (projected_plan_or_waiver_vaccine_and_administration_expenditures_described_in_section_1396d_a_4_E - actual_plan_or_waiver_vaccine_and_administration_expenditures_described_in_section_1396d_a_4_E)
+            else:
+              allotment_with_projected_vaccine_adjustment
+          else:
+            allotment_with_projected_vaccine_adjustment
