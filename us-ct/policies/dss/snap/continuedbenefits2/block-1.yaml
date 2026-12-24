@@ -1,0 +1,175 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Continue benefits at the amount the EDG received immediately before the adverse action if the EDG:
+
+    requested a fair hearing within 10 days of the Notice of Action, and
+
+    if their benefit period has not ended.
+
+    Provide continued benefits unless the EDG indicates they waive their right to continued benefits.
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+    source_sha256: 7a1fc73e5eba7dfd15cc17ec6e0c0c904c662b262db313e5161300609b8acea3
+  proof_validation:
+    required: true
+inputs:
+  - name: fair_hearing_requested
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: days_from_notice_to_hearing_request
+    entity: Household
+    dtype: Integer
+    period: Month
+  - name: benefit_period_has_not_ended
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: continued_benefits_waived
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: dispute_concerns_federal_rule_or_regulation_change
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: dispute_concerns_mass_change
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_believes_benefits_computed_incorrectly
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: edg_believes_rules_misapplied_or_misinterpreted
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: benefit_amount_immediately_before_adverse_action
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: continued_benefits_were_issued
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: hearing_request_withdrawn_by_edg_before_hearing
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: hearing_request_withdrawn_by_representative_before_hearing
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: hearing_request_deadline_days
+    kind: parameter
+    dtype: Integer
+    source: Connecticut SNAP Policy Manual, Continued Benefits, hearing-request deadline
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: requested a fair hearing within 10 days of the Notice of Action
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          10
+  - name: continued_benefits_allowed
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Continued Benefits, continuation conditions and exception
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: requested a fair hearing within 10 days of the Notice of Action
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: if their benefit period has not ended.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: Provide continued benefits unless the EDG indicates they waive their right to continued benefits.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: "Exception: Continued benefits are only allowed for disputed Federal rule/regulation changes or mass changes when the EDG believes their benefits were:"
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: |-
+                computed incorrectly, or
+
+                the rules/regulations were misapplied/misinterpreted.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          fair_hearing_requested
+          and days_from_notice_to_hearing_request <= hearing_request_deadline_days
+          and benefit_period_has_not_ended
+          and not continued_benefits_waived
+          and (
+            (
+              not dispute_concerns_federal_rule_or_regulation_change
+              and not dispute_concerns_mass_change
+            )
+            or edg_believes_benefits_computed_incorrectly
+            or edg_believes_rules_misapplied_or_misinterpreted
+          )
+  - name: continued_benefit_amount
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Continued Benefits, amount immediately before adverse action
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: "Continue benefits at the amount the EDG received immediately before the adverse action if the EDG:"
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if continued_benefits_allowed: benefit_amount_immediately_before_adverse_action else: 0
+  - name: ihe_claim_required
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: Connecticut SNAP Policy Manual, Continued Benefits, withdrawal before hearing
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/continuedbenefits2/block-1
+              excerpt: Establish an IHE claim if continued benefits were issued when the EDG or representative withdraws the hearing request before the hearing.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          continued_benefits_were_issued
+          and (
+            hearing_request_withdrawn_by_edg_before_hearing
+            or hearing_request_withdrawn_by_representative_before_hearing
+          )

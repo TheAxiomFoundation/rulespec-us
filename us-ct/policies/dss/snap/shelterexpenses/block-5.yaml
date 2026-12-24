@@ -1,0 +1,100 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Allow the entire amount if the insurance policy does not separate these costs.
+    Allow service charges such as an added fee for monthly billing but do not allow late payment charges.
+    Do not allow renters insurance .
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-5
+    source_sha256: 92f73e89b0cb949cab215c640aa26b9031ae907b8d0d583dea3ac39d475f07ba
+  proof_validation:
+    required: true
+inputs:
+  - name: insurance_is_renters_insurance
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: insurance_covers_structure
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: policy_separates_structure_and_contents_costs
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: structure_insurance_cost
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: entire_insurance_policy_cost
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: charge_is_late_payment_charge
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: household_has_service_charge
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: service_charge_cost
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: allowed_shelter_insurance_cost
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, insurance paragraphs; 7 CFR § 273.9(d)(6)(ii)(B)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-5
+              excerpt: Allow the cost of insurance on the structure itself, such as fire, flood and liability insurance, if the policy separates the costs of the structure from the contents.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-5
+              excerpt: Allow the entire amount if the insurance policy does not separate these costs.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-5
+              excerpt: Do not allow renters insurance .
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if insurance_is_renters_insurance: 0 else:
+          if insurance_covers_structure:
+            if policy_separates_structure_and_contents_costs: structure_insurance_cost else: entire_insurance_policy_cost
+          else: 0
+  - name: allowed_shelter_service_charge
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, Shelter Expenses, service charges and late payment charges
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/shelterexpenses/block-5
+              excerpt: Allow service charges such as an added fee for monthly billing but do not allow late payment charges.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if charge_is_late_payment_charge: 0 else:
+          if household_has_service_charge: service_charge_cost else: 0
