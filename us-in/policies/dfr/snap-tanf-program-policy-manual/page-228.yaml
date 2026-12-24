@@ -1,0 +1,210 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+    source_sha256: 6f863d46dd49e593bced6961e232348e72bc92e65f1dc1c97664ac5ab24c1b3f
+  summary: |-
+    Resources that are managed by an individual's legal guardian, representative payee, or other person acting as an agent on behalf of the applicant/recipient are counted as resources to the individual.
+    The resources are not counted as being available to the guardian/payee for their own use.
+    Real property consisting of land, which includes buildings or immovable objects attached permanently to the land, is to be evaluated as a resource according to the requirements of each assistance category.
+inputs:
+  - name: managed_resources
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: resources_managed_by_guardian_payee_or_agent
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: holds_resources_as_guardian_or_payee
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: resource_form_clearly_identifies_other_owner
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: guardian_holds_funds_for_another_ag_or_ineligible_member
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: court_order_makes_funds_inaccessible
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: guardianship_document_limits_withdrawals_to_specific_reasons_or_annual_amount
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: funds_have_been_withdrawn
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: payment_amount
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: payment_is_for_past_period
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: payment_is_for_current_month
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: income_is_prorated
+    entity: Asset
+    dtype: Boolean
+    period: Month
+  - name: month_is_within_prorated_period
+    entity: Asset
+    dtype: Boolean
+    period: Month
+rules:
+  - name: agent_managed_resources_attributed_to_individual
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2615.80.00 Legal Guardianship/Representative Payee (C)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "Resources that are managed by an individual's legal guardian, representative payee, or other person acting as an agent on behalf of the applicant/recipient are counted as resources to the individual."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if resources_managed_by_guardian_payee_or_agent: managed_resources else: 0
+  - name: guardian_payee_own_use_resource_exclusion
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 2615.80.00 Legal Guardianship/Representative Payee (C)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "The resources are not counted as being available to the guardian/payee for their own use."
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "However, the resources must be held in a form that clearly shows the resource belongs to another individual."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          holds_resources_as_guardian_or_payee
+          and resource_form_clearly_identifies_other_owner
+  - name: snap_guardianship_funds_inaccessible
+    kind: derived
+    entity: Asset
+    dtype: Judgment
+    period: Month
+    source: 2615.80.05 Guardianship Accounts (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "Any funds held by a guardian on behalf of another AG member or ineligible member shall be considered inaccessible as indicated in the court order."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          guardian_holds_funds_for_another_ag_or_ineligible_member
+          and court_order_makes_funds_inaccessible
+  - name: snap_restricted_guardianship_funds_not_countable
+    kind: derived
+    entity: Asset
+    dtype: Judgment
+    period: Month
+    source: 2615.80.05 Guardianship Accounts (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "If the document establishing the guardianship designates that funds can be withdrawn for specific reasons (clothing, medical expenses) or a certain amount can be withdrawn each year the funds are not countable unless/until they are withdrawn."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          guardianship_document_limits_withdrawals_to_specific_reasons_or_annual_amount
+          and not funds_have_been_withdrawn
+  - name: snap_retroactive_payment_resource_amount
+    kind: derived
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2615.85.00 Retroactive Payments (S)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "Payments for a past period of time are always considered resources."
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "If a retroactive payment is received in addition to a payment for a current month, only the retroactive payment is a resource; the current month payment is income."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if payment_is_for_past_period: payment_amount else: 0
+  - name: snap_current_month_payment_income_amount
+    kind: derived
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2615.85.00 Retroactive Payments (S); reference to 2615.65
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "If a retroactive payment is received in addition to a payment for a current month, only the retroactive payment is a resource; the current month payment is income."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if payment_is_for_current_month: payment_amount else: 0
+  - name: prorated_income_resource_exclusion
+    kind: derived
+    entity: Asset
+    dtype: Judgment
+    period: Month
+    source: 2615.90.00 Prorated Income
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-228
+              excerpt: "Income that is prorated (educational income, self- employment income) cannot be counted as a resource for any month during the prorated period."
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          income_is_prorated
+          and month_is_within_prorated_period
