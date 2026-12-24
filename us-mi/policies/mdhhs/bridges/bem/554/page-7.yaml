@@ -1,0 +1,269 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Current payments must be entered separately from arrearage pay- ments on Bridges.
+    A separate arrearage order is not needed to allow arrearage payments.
+    Acceptable verification sources include, but are not limited to:
+    The expense does not have to be paid to be allowed.
+    Allow only the amount the provider expects the group to pay out-of-pocket.
+  source_verification:
+    corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+    source_sha256: 9bc718812dcb561918ad4552d9c36ec4036ed12a8d8d174862ddf62a9b888310
+  proof_validation:
+    required: true
+  interpretations:
+    - id: anticipated-dependent-care-expense
+      status: open
+      question: Does the provider's expected out-of-pocket amount control before payment?
+      texts:
+        - corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+          excerpt: This is the amount the FAP group actually pays out-of-pocket.
+        - corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+          excerpt: The expense does not have to be paid to be allowed.
+        - corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+          excerpt: Allow only the amount the provider expects the group to pay out-of-pocket.
+      reading: Use the provider's expected out-of-pocket amount without requiring payment.
+      alternatives:
+        - id: payment-limited-amount
+          reading: Limit the allowance to amounts already paid out-of-pocket.
+          effect: Unpaid expenses would produce no allowance.
+      basis: The explicit unpaid-expense permission and provider-expectation sentence qualify the reference to actual payment.
+      affects:
+        - dependent_care_allowed_amount
+inputs:
+  - name: support_obligation_verification_kind
+    entity: Household
+    dtype: String
+    period: Month
+  - name: support_payment_verification_kind
+    entity: Household
+    dtype: String
+    period: Month
+  - name: child_support_verified_court_ordered
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: original_court_order_provided
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: dependent_age
+    entity: Person
+    dtype: Decimal
+    period: Month
+  - name: dependent_is_incapacitated_adult
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: dependent_is_fap_group_member
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: care_necessary_for_fap_group_member_to_work
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: dependent_care_expense_is_unreimbursed
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: provider_expected_group_out_of_pocket_amount
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+rules:
+  - name: separate_arrearage_order_required
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 7, arrearage orders
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: A separate arrearage order is not needed to allow arrearage payments.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          false
+  - name: original_court_order_verifies_arrearage
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 7, original court order
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: If MDHHS verifies child support payments are court ordered, the original court order also serves as verification of the arrearage.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          child_support_verified_court_ordered
+          and original_court_order_provided
+  - name: support_obligation_verification_acceptable
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 7, Verification Sources, legal obligation and current amount
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: 'Acceptable verification sources include, but are not limited to:'
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: 'For the group’s legal obligation to pay and current obligation amount: Court or administrative order.'
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Legally enforceable separation agreement.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          support_obligation_verification_kind == "court_order"
+          or support_obligation_verification_kind == "administrative_order"
+          or support_obligation_verification_kind == "legally_enforceable_separation_agreement"
+          or support_obligation_verification_kind == "other_accepted_source"
+  - name: support_actual_payment_verification_acceptable
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 7, Verification Sources, actual child support and arrearages paid
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: 'Acceptable verification sources include, but are not limited to:'
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: 'For the group’s actual child support and arrearages paid: Wage withholding statements (paycheck stub).'
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Verification of withholding from unemployment compensation or other unearned income.
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Statements from the custodial parent regarding direct payments.
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Statements from the custodial parent regarding third party payments the noncustodial parent pays or expects to pay on behalf of the custodial parent.
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Data obtained from the state’s Child Support Enforcement System (MICSES).
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Documents that are accepted as verification of the group’s legal obligation to pay child support and arrearages are not acceptable as verification of the group’s actual monthly payment.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          support_payment_verification_kind == "wage_withholding_statement"
+          or support_payment_verification_kind == "unemployment_compensation_withholding"
+          or support_payment_verification_kind == "other_unearned_income_withholding"
+          or support_payment_verification_kind == "custodial_parent_direct_payment_statement"
+          or support_payment_verification_kind == "custodial_parent_third_party_payment_statement"
+          or support_payment_verification_kind == "micses_data"
+          or support_payment_verification_kind == "other_accepted_actual_payment_source"
+  - name: dependent_care_child_age_limit
+    kind: parameter
+    dtype: Decimal
+    source: BEM 554 page 7, DEPENDENT CARE EXPENSES
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Allow an unreimbursed dependent care expense for a child under the age of 18 or an adult of any age who is incapacitated and a member of the FAP group, when such care is necessary to enable a member of the FAP group to work.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          18
+  - name: dependent_care_expense_qualifies
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: BEM 554 page 7, DEPENDENT CARE EXPENSES
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Allow an unreimbursed dependent care expense for a child under the age of 18 or an adult of any age who is incapacitated and a member of the FAP group, when such care is necessary to enable a member of the FAP group to work.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          dependent_care_expense_is_unreimbursed
+          and dependent_is_fap_group_member
+          and care_necessary_for_fap_group_member_to_work
+          and (dependent_age < dependent_care_child_age_limit
+               or dependent_is_incapacitated_adult)
+  - name: dependent_care_allowed_amount
+    kind: derived
+    entity: Person
+    dtype: Money
+    unit: USD
+    period: Month
+    source: BEM 554 page 7, DEPENDENT CARE EXPENSES, out-of-pocket amount
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Allow an unreimbursed dependent care expense for a child under the age of 18 or an adult of any age who is incapacitated and a member of the FAP group, when such care is necessary to enable a member of the FAP group to work.
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: This is the amount the FAP group actually pays out-of-pocket.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: The expense does not have to be paid to be allowed.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-mi/manual/mdhhs/bridges/bem/554/page-7
+              excerpt: Allow only the amount the provider expects the group to pay out-of-pocket.
+    versions:
+      - effective_from: '2026-05-01'
+        formula: |-
+          if dependent_care_expense_qualifies: provider_expected_group_out_of_pocket_amount else: 0
