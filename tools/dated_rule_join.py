@@ -39,6 +39,9 @@ A rule that an earlier period defines and a later one does not would keep its
 old amount without a message. That is refused unless the series lists the name
 under ``carried_forward`` with the reason.
 
+A reading note (``module.interpretations``) goes with the rules it affects, so
+an open question about one year's text stays in the joined program.
+
 The declaration
 ---------------
 ``periods`` are in date order. ``from`` and ``to`` are the first and last day
@@ -61,8 +64,11 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 SERIES_PATH = Path(".axiom") / "dated-rule-series.json"
 SERIES_FORMAT = "rulespec-dated-rule-series/v1"
@@ -348,6 +354,71 @@ def _join_rule(
     return joined
 
 
+def _move_interpretations(
+    replacements: dict[str, Mapping[str, Any]],
+    home: Mapping[str, Mapping[str, str]],
+    starts: Mapping[str, str],
+) -> None:
+    """Keep each reading note in the module that holds the rules it affects.
+
+    An engine that knows ``module.interpretations`` refuses a note whose
+    ``affects`` names a rule of another module. ``home`` gives, for a module, the
+    module that now holds each rule the join took out of it. Two years can use
+    one note id, and an id is unique in a module, so the note that moves then
+    gets the first day of its period, from ``starts``, at the end of its id.
+    """
+
+    notes = {}
+    for module in replacements:
+        metadata = replacements[module].get("module")
+        listed = metadata.get("interpretations") if isinstance(metadata, Mapping) else None
+        if listed is not None:
+            notes[module] = listed
+    if not any(home.get(module) for module in notes):
+        return
+    staged: dict[str, list[Any]] = {module: [] for module in replacements}
+    moved = []
+    for module, listed in notes.items():
+        if not isinstance(listed, list):
+            raise DatedRuleJoinError(f"{module}: module.interpretations is not a list")
+        for note in listed:
+            affects = note.get("affects") if isinstance(note, Mapping) else None
+            if not isinstance(affects, list) or not all(isinstance(n, str) for n in affects):
+                raise DatedRuleJoinError(f"{module}: an interpretation has no list of rule names")
+            groups: dict[str, list[Any]] = {}
+            for name in affects:
+                groups.setdefault(home.get(module, {}).get(name, module), []).append(name)
+            if set(groups) <= {module}:
+                staged[module].append(note)
+                continue
+            for target, names in groups.items():
+                part = {**note, "affects": names}
+                (staged[module] if target == module else moved).append(
+                    part if target == module else (module, target, part)
+                )
+    for module, target, note in moved:
+        ids = {other.get("id") for other in staged[target]}
+        if note.get("id") in ids:
+            note["id"] = f"{note['id']}-{starts[module]}"
+        if note.get("id") in ids:
+            raise DatedRuleJoinError(
+                f"interpretation {note['id']} of {module} moves to {target} with its rule, "
+                "but that module already has an interpretation with this id"
+            )
+        staged[target].append(note)
+    for module, listed in staged.items():
+        if listed == notes.get(module, []):
+            continue
+        payload = replacements[module]
+        metadata = payload.get("module") or {}
+        if not isinstance(metadata, Mapping):
+            raise DatedRuleJoinError(f"{module}: module is not a mapping")
+        metadata = {**metadata, "interpretations": listed}
+        if not listed:
+            del metadata["interpretations"]
+        replacements[module] = {**payload, "module": metadata}
+
+
 def _join_series(
     series: Series, scope: frozenset[str], modules: Mapping[str, Mapping[str, Any]]
 ) -> tuple[dict[str, Mapping[str, Any]], Mapping[str, Any]] | None:
@@ -459,6 +530,12 @@ def _join_series(
                         _join_rule(rule["name"], [(periods[p], m, r) for p, m, r in entries])
                     )
             replacements[module] = {**modules[module], "rules": rules}
+    home: dict[str, dict[str, str]] = {}
+    for name, entries in joined.items():
+        for _, module, _ in entries[1:]:
+            home.setdefault(module, {})[name] = entries[0][1]
+    starts = {module: period.start.isoformat() for period in periods for module in period.modules}
+    _move_interpretations(replacements, home, starts)
     report = {
         "series": series.id,
         "periods": [
@@ -495,3 +572,50 @@ def join_dated_rules(
             payloads.update(result[0])
             report.append(result[1])
     return Join(payloads=payloads, report=tuple(report)) if report else None
+
+
+# --- the joined copy of a module --------------------------------------------
+
+
+def refuse_scalars_a_rewrite_changes(source: Path) -> None:
+    """Refuse a module whose parsed values can differ from what the engine reads.
+
+    The engine reads YAML 1.2; the parser here reads 1.1. For example ``0777``
+    is 777 there and 511 here, and ``yes`` is a string there and true here.
+    """
+    text = source.read_text()
+    for token in yaml.scan(text, Loader=yaml.SafeLoader):
+        if isinstance(token, yaml.TagToken):
+            raise DatedRuleJoinError(
+                f"{source.name}:{token.start_mark.line + 1}: explicit YAML tag"
+            )
+    pending = [yaml.compose(text, Loader=yaml.SafeLoader)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.MappingNode):
+            keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+            if len(keys) != len(set(keys)) or len(keys) != len(node.value) or "<<" in keys:
+                raise DatedRuleJoinError(
+                    f"{source.name}:{node.start_mark.line + 1}: unclear mapping keys"
+                )
+            pending += [item for pair in node.value for item in pair]
+        elif isinstance(node, yaml.SequenceNode):
+            pending += node.value
+        elif isinstance(node, yaml.ScalarNode):
+            kind, text = node.tag.rsplit(":", 1)[-1], node.value
+            same = {
+                # A 1.2 number that the 1.1 writer leaves without its quotes.
+                "str": lambda: not re.fullmatch(
+                    r"[-+]?(([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|0o[0-7]+|\.[0-9]+)", text
+                ),
+                "int": lambda: re.fullmatch(r"-?(0|[1-9][0-9]*)", text),
+                "float": lambda: re.fullmatch(r"-?[0-9]+\.[0-9]+", text)
+                and Decimal(repr(float(text))) == Decimal(text),
+                "bool": lambda: text in ("true", "false"),
+                "timestamp": lambda: re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text),
+            }.get(kind, lambda: True)
+            if not same():
+                raise DatedRuleJoinError(
+                    f"{source.name}:{node.start_mark.line + 1}: {text} can change when the module "
+                    "is rewritten for a join; quote it or write it in plain form"
+                )
