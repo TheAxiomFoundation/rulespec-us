@@ -1,0 +1,300 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+    source_sha256: c4209108790155b13796894ec9806a8172c863b87810078f934f42f6cc6f774a
+  summary: |-
+    Because these payments will be recurring, they must be counted as income instead of a resource.
+    Income, resources, and contributions of an SSI recipient are exempt when determining an AG's eligibility due to those individuals being excluded from inclusion in the AG.
+    Retroactive/corrective TANF/RCA payments are exempt as income or as a resource in the month of receipt.
+inputs:
+  - name: ssi_disability_based_on_daa
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: retroactive_payment_in_recurring_installments
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: person_receives_ssi
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: person_excluded_from_assistance_group
+    entity: Person
+    dtype: Boolean
+    period: Month
+  - name: payment_is_tanf_or_rca
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: payment_is_retroactive_or_corrective
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: payment_amount
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: payment_is_tanf
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: paid_in_name_of_ineligible_parent
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: received_from_another_state_for_budget_month
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: current_month_is_receipt_month
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: current_month_is_after_receipt_month
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: retained_payment_amount
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: benefit_under_food_stamp_act
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: benefit_under_child_nutrition_act
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: benefit_under_national_school_lunch_act
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: benefit_under_title_vii_older_americans_nutrition_program
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: residential_living_allowance_from_semi_independent_living_program
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: residential_living_allowance_from_alternative_family_program
+    entity: Payment
+    dtype: Boolean
+    period: Month
+rules:
+  - name: daa_ssi_installment_income_treatment
+    kind: derived
+    entity: Payment
+    dtype: String
+    period: Month
+    source: Page 267, recurring retroactive DAA SSI installments
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: SSI payments to individuals whose disability is based on Drug Addiction and/or Alcoholism (DAA) may receive retroactive payments in installments for two or more months depending on the amount due the individual.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Because these payments will be recurring, they must be counted as income instead of a resource.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if ssi_disability_based_on_daa and retroactive_payment_in_recurring_installments: "income_instead_of_resource" else: "outside_this_installment_rule"
+  - name: cash_ssi_recipient_income_resources_contributions_exempt
+    kind: derived
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: 2835.35.10 SUPPLEMENTAL SECURITY INCOME (C)
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Income, resources, and contributions of an SSI recipient are exempt when determining an AG's eligibility due to those individuals being excluded from inclusion in the AG.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          person_receives_ssi and person_excluded_from_assistance_group
+  - name: snap_tanf_rca_unearned_income_amount
+    kind: derived
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2835.40.00 TANF/RCA PAYMENTS (S); 2835.40.05
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Cash assistance (TANF and RCA) must be included as unearned income.
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: This includes a payment for an AG which has a protective payee.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Retroactive/corrective TANF/RCA payments are exempt as income or as a resource in the month of receipt.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if payment_is_tanf_or_rca and not payment_is_retroactive_or_corrective: payment_amount else: 0
+  - name: snap_tanf_income_attributed_to_child
+    kind: derived
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2835.40.00, TANF paid in an ineligible parent's name
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: TANF paid in the name of an ineligible parent is the child's income for SNAP.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if payment_is_tanf and paid_in_name_of_ineligible_parent: payment_amount else: 0
+  - name: out_of_state_tanf_rca_other_nonexempt_recording_required
+    kind: derived
+    entity: Payment
+    dtype: Judgment
+    period: Month
+    source: 2835.40.00, out-of-state budget-month payments
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: TANF/RCA payments received from another state for the budget month are to be recorded in the eligibility system as other non-exempt.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          payment_is_tanf_or_rca and received_from_another_state_for_budget_month
+  - name: retroactive_tanf_rca_receipt_month_income_resource_exempt
+    kind: derived
+    entity: Payment
+    dtype: Judgment
+    period: Month
+    source: 2835.40.05 RETROACTIVE/CORRECTIVE TANF/RCA PAYMENTS
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Retroactive/corrective TANF/RCA payments are exempt as income or as a resource in the month of receipt.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          payment_is_tanf_or_rca and payment_is_retroactive_or_corrective and current_month_is_receipt_month
+  - name: retained_retroactive_tanf_rca_resource_amount
+    kind: derived
+    entity: Payment
+    dtype: Money
+    unit: USD
+    period: Month
+    source: 2835.40.05, amounts retained after receipt month
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Retroactive/corrective TANF/RCA payments are exempt as income or as a resource in the month of receipt.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Thereafter, amounts retained are treated as a resource.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          if payment_is_tanf_or_rca and payment_is_retroactive_or_corrective and current_month_is_after_receipt_month: retained_payment_amount else: 0
+  - name: listed_federal_nutrition_benefit_exempt
+    kind: derived
+    entity: Payment
+    dtype: Judgment
+    period: Month
+    source: 2835.45.00 SNAP/NUTRITION PROGRAMS (C), all listed programs
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: 'Benefits received under the following federal or federally assisted programs seeking to improve the nutrition of low-and-moderate-income families and individuals are exempt:'
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Food Stamp Act of 1977, as amended;
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Child Nutrition Act of 1966 (WIC), as amended;
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: National School Lunch Act, as amended;
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Title VII Nutrition Program for the Elderly of the Older Americans Act of 1965 (Meals on Wheels), as amended;
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          benefit_under_food_stamp_act
+          or benefit_under_child_nutrition_act
+          or benefit_under_national_school_lunch_act
+          or benefit_under_title_vii_older_americans_nutrition_program
+  - name: specified_residential_living_allowance_exempt
+    kind: derived
+    entity: Payment
+    dtype: Judgment
+    period: Month
+    source: 2835.50.00 RESIDENTIAL LIVING ALLOWANCES; 2840.00.00 BENEFIT PROGRAMS
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-in/manual/dfr/snap-tanf-program-policy-manual/page-267
+              excerpt: Residential Living Allowances provided by the Semi-Independent Living Program, or the Alternative Family Program are exempt.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          residential_living_allowance_from_semi_independent_living_program
+          or residential_living_allowance_from_alternative_family_program
