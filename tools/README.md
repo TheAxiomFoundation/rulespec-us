@@ -36,6 +36,50 @@ AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/build_program_artifacts.py           # writes dist/
 ```
 
+## One program, two fiscal years
+
+A yearly document (a SNAP COLA memo) is its own module per year, with the same
+rule names. `.axiom/dated-rule-series.json` declares which modules are the years
+of one document. When a program's imports reach two of those years, the build
+joins the same-named rules into one rule with dated versions, in a staged copy
+of the corpus; no file in the repository changes. `tools/dated_rule_join.py`
+states the rule and every refusal. A program that reaches one year is built as
+before. The manifest entry and `metadata.provenance` of a joined artifact carry
+`dated_rule_joins`: the periods, the sha256 of each member module, the joined
+names and the rules carried forward.
+
+## Check the January 2026 Colorado SNAP direct output
+
+Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
+and its runtime input contract. The contract must map `snap_benefit_amount`
+to Colorado's `4.207.2#snap_allotment`, which can prorate the award. The
+[composed spec](../programs/us-co/snap/fy-2026.yaml) exposes `snap_benefit`
+using the monthly amount and marks eligibility incomplete.
+
+```bash
+python tools/program_inputs.py record inputs.json --artifact direct.json --contract contract.json
+python tools/program_inputs.py verify inputs.json --artifact direct.json --contract contract.json
+```
+
+Record once and retain that inventory independently. Verification recomputes
+it and fails on any byte difference. Supply the same optional files both times
+with `--compiler BINARY`, `--options ARGV.json` (an array of strings) and
+repeatable `--generated LABEL=PATH`. The inventory stores their SHA-256
+digests and labels. Omitted files have unknown provenance.
+
+The inventory hashes the whole artifact and contract, including defaults,
+and indexes derived rules, parameters, relations and input slots. Separately,
+it follows all imports from the Colorado FY 2026 root in this checkout
+(or `--root`). It hashes companion tests, matching waiver entries, the full
+waiver ledger, both toolchain files and same-stem encoding manifests.
+Colorado modules have two manifest layouts and federal modules have three.
+A missing companion has a null digest. Manifest records retain their own
+release claims and byte matches separately from repository validation pins.
+
+A match establishes byte identity. Build origin, admission and direct
+eligibility completeness remain unknown. This tool never recompiles, evaluates,
+checks signatures, runs the companions or changes release selection.
+
 # Engine root load
 
 The `engine-root-load` workflow asks the question issue #1354 showed nothing
