@@ -1,0 +1,110 @@
+format: rulespec/v1
+module:
+  summary: |-
+    The processing standard, seven day timeframe, is calculated from the date that DSS discovers the household is entitled to expedited service.
+  source_verification:
+    corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+    source_sha256: ab5d73e2b4066fd3cd4c44ccbdc0547532d69c43c707fd70317b789805f68102
+  proof_validation:
+    required: true
+inputs:
+  - name: failed_identification_during_individual_prescreening
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: failed_identification_during_application_prescreening
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: later_discovered_household_was_entitled
+    entity: Household
+    dtype: Boolean
+    period: Day
+  - name: discovery_date_on_common_day_axis
+    entity: Household
+    dtype: Integer
+    period: Day
+  - name: expedited_service_date_on_common_day_axis
+    entity: Household
+    dtype: Integer
+    period: Day
+rules:
+  - name: expedited_processing_timeframe_days
+    kind: parameter
+    dtype: Integer
+    source: Delaware Administrative Code 16, 9000, 9041.4
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: parameter
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+              excerpt: seven day timeframe
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          7
+  - name: discovery_processing_standard_applies
+    kind: derived
+    entity: Household
+    dtype: Judgment
+    period: Day
+    source: Delaware Administrative Code 16, 9000, 9041.4
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+              excerpt: If DSS in prescreening individuals or applications, fails to identify a household as being entitled to expedited service and later discovers that the household was entitled
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          (failed_identification_during_individual_prescreening or failed_identification_during_application_prescreening)
+          and later_discovered_household_was_entitled
+  - name: discovery_processing_deadline_on_common_day_axis
+    kind: derived
+    entity: Household
+    dtype: Integer
+    period: Day
+    source: Delaware Administrative Code 16, 9000, 9041.4
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+              excerpt: The processing standard, seven day timeframe, is calculated from the date that DSS discovers the household is entitled to expedited service.
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          discovery_date_on_common_day_axis + expedited_processing_timeframe_days
+  - name: discovery_processing_standard_status
+    kind: derived
+    entity: Household
+    dtype: String
+    period: Day
+    source: Delaware Administrative Code 16, 9000, 9041.4
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+              excerpt: provide expedited service within the processing standards in this section.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-de/regulation/title-16/9000-food-stamp-program/9041.4
+              excerpt: The processing standard, seven day timeframe, is calculated from the date that DSS discovers the household is entitled to expedited service.
+    versions:
+      - effective_from: '2025-12-01'
+        formula: |-
+          if discovery_processing_standard_applies:
+            if expedited_service_date_on_common_day_axis >= discovery_date_on_common_day_axis and expedited_service_date_on_common_day_axis <= discovery_processing_deadline_on_common_day_axis: "met"
+            else: "not_met"
+          else: "not_applicable"
