@@ -1,0 +1,163 @@
+format: rulespec/v1
+module:
+  summary: |-
+    If a customer submits a Mid-Point Report through ABE with no changes and the case does not have a TANF EDG, the Mid-Point Report is auto processed by IES. No action to continue eligibility is required.
+    (FCRC) Review the responses and select ADD to update the record.
+    Changes Reported If the customer answered "Yes" to a question and reported a change. IES adds the appropriate pages to the driver flow to complete. Process any changes reported. Run Eligibility and certify the case.
+  source_verification:
+    corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+    source_sha256: acb5f62acd51b317c02688053ae1818bc60be047ed8c9e866354a5242cbfd57a
+  proof_validation:
+    required: true
+inputs:
+  - name: submitted_through_abe
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: submitted_via_mmc
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: changes_reported
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: case_has_tanf_edg
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: all_questions_answered_no
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: conversion_activities_completed
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+  - name: question_answered_yes
+    entity: MidPointReport
+    dtype: Boolean
+    period: Month
+rules:
+  - name: automatic_processing_without_continuation_action
+    kind: derived
+    entity: MidPointReport
+    dtype: Judgment
+    period: Month
+    source: WAG 19-07-07, automatic processing
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: If a customer submits a Mid-Point Report through ABE with no changes and the case does not have a TANF EDG, the Mid-Point Report is auto processed by IES.
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: No action to continue eligibility is required.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          submitted_through_abe
+          and not changes_reported
+          and not case_has_tanf_edg
+  - name: worker_queue_task_created
+    kind: derived
+    entity: MidPointReport
+    dtype: Judgment
+    period: Month
+    source: WAG 19-07-07, worker task routing
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: If the customer submits a Mid-Point Report via MMC with no changes and case has TANF EDG or if the customer reported changes, Mid-Point Report task is created for a worker to complete in the Mid-Point Report queue.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          (submitted_via_mmc and not changes_reported and case_has_tanf_edg)
+          or changes_reported
+  - name: conversion_activities_update_required
+    kind: derived
+    entity: MidPointReport
+    dtype: Judgment
+    period: Month
+    source: WAG 19-07-07, No Changes Reported
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: No Changes Reported If the customer answered "No" to all questions and no changes were reported, update any Conversion activities on the case (income, relationships, education, and verifications).
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          all_questions_answered_no
+          and not changes_reported
+          and not conversion_activities_completed
+  - name: run_eligibility_after_conversion_required
+    kind: derived
+    entity: MidPointReport
+    dtype: Judgment
+    period: Month
+    source: WAG 19-07-07, No Changes Reported
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: No Changes Reported If the customer answered "No" to all questions and no changes were reported, update any Conversion activities on the case (income, relationships, education, and verifications).
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: If Conversion activities have already been completed from Left Navigation, select Eligibility, then Run Eligibility.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          all_questions_answered_no
+          and not changes_reported
+          and conversion_activities_completed
+  - name: changed_report_processing_and_certification_required
+    kind: derived
+    entity: MidPointReport
+    dtype: Judgment
+    period: Month
+    source: WAG 19-07-07, Changes Reported
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: Changes Reported If the customer answered "Yes" to a question and reported a change.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: IES adds the appropriate pages to the driver flow to complete.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: Process any changes reported.
+          - path: versions[0].formula
+            kind: ordering
+            source:
+              corpus_citation_path: us-il/manual/dhs/csmm/83366/block-6
+              excerpt: Run Eligibility and certify the case.
+    versions:
+      - effective_from: '2026-06-01'
+        formula: |-
+          question_answered_yes and changes_reported

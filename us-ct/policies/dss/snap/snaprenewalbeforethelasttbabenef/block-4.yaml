@@ -1,0 +1,86 @@
+format: rulespec/v1
+module:
+  proof_validation:
+    required: true
+  source_verification:
+    corpus_citation_path: us-ct/manual/dss/snap/snaprenewalbeforethelasttbabenef/block-4
+    source_sha256: bfa2affbf4487aaf25d07fb91bc7760f4c164464297bb4a1e2176e77f6a9ec58
+  summary: |-
+    Encourage the EDG to withdraw its SNAP renewal application and continue to receive TBA through the end of the benefit period if the SNAP benefit amount is lower than the TBA benefit amount.
+    Inform the EDG that they will be responsible to pay back benefits if the renewal cannot be processed by the end of the month they requested it.
+    If the EDG doesn’t wish to withdraw its renewal application, complete the renewal and issue the lower SNAP benefit for the first month of the new SNAP benefit period.
+inputs:
+  - name: snap_benefit_amount
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: tba_benefit_amount
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+  - name: wishes_to_withdraw_renewal_application
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: renewal_completed_before_first_month_of_new_snap_benefit_period
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: received_higher_tba_benefit
+    entity: Household
+    dtype: Boolean
+    period: Month
+  - name: agency_did_not_complete_renewal_timely
+    entity: Household
+    dtype: Boolean
+    period: Month
+rules:
+  - name: lower_snap_benefit_for_first_month
+    kind: derived
+    entity: Household
+    dtype: Money
+    unit: USD
+    period: Month
+    source: Connecticut SNAP Policy Manual, SNAP Renewal Before the Last TBA Benefit Month, withdrawal counseling and renewal issuance paragraphs.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: condition
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/snaprenewalbeforethelasttbabenef/block-4
+              excerpt: if the SNAP benefit amount is lower than the TBA benefit amount.
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/snaprenewalbeforethelasttbabenef/block-4
+              excerpt: If the EDG doesn’t wish to withdraw its renewal application, complete the renewal and issue the lower SNAP benefit for the first month of the new SNAP benefit period.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if snap_benefit_amount < tba_benefit_amount and not wishes_to_withdraw_renewal_application: snap_benefit_amount else: 0
+  - name: renewal_overissuance_claim_type
+    kind: derived
+    entity: Household
+    dtype: String
+    period: Month
+    source: Connecticut SNAP Policy Manual, SNAP Renewal Before the Last TBA Benefit Month, Note and Exception.
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/snaprenewalbeforethelasttbabenef/block-4
+              excerpt: If the renewal isn’t completed before the first month of the new SNAP benefit period, and the EDG receives the higher TBA benefit amount, establish a Inadvertent Household Error (IHE) claim for the overissuance.
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-ct/manual/dss/snap/snaprenewalbeforethelasttbabenef/block-4
+              excerpt: Establish an Agency Error (AE) claim when the Agency doesn’t complete the renewal timely.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          if not renewal_completed_before_first_month_of_new_snap_benefit_period and received_higher_tba_benefit: (if agency_did_not_complete_renewal_timely: "AE" else: "IHE") else: "none"

@@ -1,0 +1,126 @@
+format: rulespec/v1
+module:
+  summary: |-
+    Any of the following medical supply costs are allowable when authorized by a U.S. medically qualified source:
+    NOTE This does not include the cost of special diets.
+  source_verification:
+    corpus_citation_path: us-az/manual/des/faa5/na-medical-expenses-and-deduction/block-9
+    source_sha256: 6edaaf64980656ed6502224ec930841ac30cd53a7212db258b02e34a66cdcc8e
+  proof_validation:
+    required: true
+# Coverage plan: no printed subsection markers.
+# ENCODE: syringes; oxygen; sickroom equipment; purchases of other medically
+# necessary supplies; prescribed equipment costs and rentals; initial purchase,
+# replacement and repair of dentures, prescribed eyeglasses/contact lenses,
+# hearing aids, telephonic aids for the hearing impaired and prostheses.
+# ENCODE: shared authorization condition and special-diet exclusion.
+# Each Payment row identifies one medical supply expense component.
+inputs:
+  - name: has_medical_supply_cost
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: cost_authorized_by_us_medically_qualified_source
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: supply_cost_category
+    entity: Payment
+    dtype: String
+    period: Month
+  - name: device_transaction
+    entity: Payment
+    dtype: String
+    period: Month
+  - name: eyewear_prescribed_by_ophthalmologist_or_optometrist
+    entity: Payment
+    dtype: Boolean
+    period: Month
+  - name: cost_is_special_diet
+    entity: Payment
+    dtype: Boolean
+    period: Month
+rules:
+  - name: medical_supply_cost_allowable
+    kind: derived
+    entity: Payment
+    dtype: Judgment
+    period: Month
+    source: Arizona DES FAA5, NA Medical Expenses and Deduction, block 9, medical supply costs and NOTE
+    metadata:
+      proof:
+        atoms:
+          - path: versions[0].formula
+            kind: formula
+            source:
+              corpus_citation_path: us-az/manual/des/faa5/na-medical-expenses-and-deduction/block-9
+              excerpt: "Any of the following medical supply costs are allowable when authorized by a U.S. medically qualified source:"
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-az/manual/des/faa5/na-medical-expenses-and-deduction/block-9
+              excerpt: |-
+                ● Syringes
+
+                ● Oxygen
+
+                ● Sickroom equipment
+
+                ● Purchase of other medically necessary medical supplies
+
+                ● Cost of or rental fees for prescribed equipment
+          - path: versions[0].formula
+            kind: definition
+            source:
+              corpus_citation_path: us-az/manual/des/faa5/na-medical-expenses-and-deduction/block-9
+              excerpt: |-
+                ● Initial purchase, replacement, or repair of any of the following:
+
+                Dentures
+
+                Eyeglasses or contact lenses, when prescribed by an ophthalmologist or optometrist
+
+                Hearing aids
+
+                Telephonic aids for the hearing impaired
+
+                Prostheses
+          - path: versions[0].formula
+            kind: exception
+            source:
+              corpus_citation_path: us-az/manual/des/faa5/na-medical-expenses-and-deduction/block-9
+              excerpt: NOTE This does not include the cost of special diets.
+    versions:
+      - effective_from: '2026-08-01'
+        formula: |-
+          has_medical_supply_cost
+          and cost_authorized_by_us_medically_qualified_source
+          and not cost_is_special_diet
+          and (
+            supply_cost_category == "syringes"
+            or supply_cost_category == "oxygen"
+            or supply_cost_category == "sickroom_equipment"
+            or supply_cost_category == "purchase_of_other_medically_necessary_supplies"
+            or supply_cost_category == "prescribed_equipment_cost"
+            or supply_cost_category == "prescribed_equipment_rental"
+            or (
+              (
+                supply_cost_category == "dentures"
+                or supply_cost_category == "hearing_aids"
+                or supply_cost_category == "telephonic_aids_for_hearing_impaired"
+                or supply_cost_category == "prostheses"
+                or (
+                  (
+                    supply_cost_category == "eyeglasses"
+                    or supply_cost_category == "contact_lenses"
+                  )
+                  and eyewear_prescribed_by_ophthalmologist_or_optometrist
+                )
+              )
+              and (
+                device_transaction == "initial_purchase"
+                or device_transaction == "replacement"
+                or device_transaction == "repair"
+              )
+            )
+          )
