@@ -9,6 +9,7 @@ These rules cover the whole repository. Some state directories hold their own `C
 - Put RuleSpec encodings inside a jurisdiction directory, under `statutes/`, `regulations/`, `policies/` or `legislation/` (for example `us/statutes/7/2015/e.yaml` or `us-ca/regulations/mpp/63-300/1.yaml`), never at the repository root.
 - Put tests beside each encoding as `.test.yaml`.
 - For source material, keep only source registry or manifest metadata, when needed, and no source documents. The repository has no `sources/` directory, and the allow-list in `.axiom/repository-structure.yaml` does not permit one at the root.
+- Plan to encode a whole section of a statute or regulation, or a complete numbered page or section of an agency manual, including all its parts. Smaller pieces may be drafted separately but may not be signed on their own. Call a manual done only when all of it is encoded.
 
 ## Do not
 
