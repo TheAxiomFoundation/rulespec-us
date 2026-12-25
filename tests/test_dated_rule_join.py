@@ -158,9 +158,209 @@ def test_a_reading_note_with_an_id_of_the_other_year_gets_its_first_day() -> Non
         run_with_notes([note("amount"), note("amount", id=late)], [note("amount")])
 
 
+def test_a_reading_note_of_a_dropped_relation_goes_with_the_one_that_stays() -> None:
+    def module(year, name):
+        rules = [rule(start=f"{2024 + year}-10-01"), relation(name, value=f"us:policies/a/y{year}#amount")]
+        return {"module": {"interpretations": [note(name, id=name)]}, "rules": rules}
+
+    payloads = run([], [], extra={Y1: module(1, "sets_it"), Y2: module(2, "sets_it_again")}).payloads
+    assert payloads[Y1]["module"]["interpretations"] == [
+        note("sets_it", id="sets_it"), note("sets_it", id="sets_it_again")
+    ]
+    assert payloads[Y2] == {"module": {}, "rules": []}
+
+
 def test_a_reading_note_that_is_not_readable_is_refused() -> None:
     with pytest.raises(join.DatedRuleJoinError, match="no list of rule names"):
         run_with_notes([], [{"id": "reading", "affects": [["amount"]]}])
+
+
+# --- source relations of a member module
+
+
+def relation(name="sets_it", **changes):
+    fields = {
+        "type": "sets", "target": "us:regulations/9#option", "authority": "state",
+        "value": f"{Y1}#amount", "basis": {"delegation": "us:regulations/9#delegation"}, **changes,
+    }
+    return {
+        "name": name, "kind": "source_relation", "source": f"page of {fields['value']}",
+        "source_relation": {key: value for key, value in fields.items() if value is not None},
+    }
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        [],
+        [relation(value=f"{Y2}#amount")],
+        [relation(value=f"{Y1}#amount")],
+        [relation("another_name", value=f" {Y2}#amount ")],
+    ],
+    ids=["none", "the same", "of the first year's rule", "with another name"],
+)
+def test_the_first_year_keeps_its_relation_and_a_later_copy_goes(later) -> None:
+    mine, cites = relation(), relation("cites_it", type="restates", value=None)
+    result = run([mine, rule(), cites], [*later, rule(start="2026-10-01"), rule("new", "2026-10-01")])
+    kept = result.payloads[Y1]["rules"]
+    assert [kept[0], kept[2]] == [mine, cites]
+    assert len(kept[1]["versions"]) == 2
+    assert [r["name"] for r in result.payloads[Y2]["rules"]] == ["new"]
+    assert result.report[0]["joined_rules"] == ["amount"]
+
+
+ONLY_LATER = "is a source relation that no module for 2025-10-01 to 2026-09-30 has: "
+OWN = relation(value=f"{Y2}#amount")
+REFUSED_RELATIONS = {
+    "only the later year has it": ([], [OWN], ONLY_LATER + "a relation that only a later period"),
+    "another target": (
+        [relation()], [relation(target="us:regulations/9#other", value=f"{Y2}#amount")], ONLY_LATER),
+    **{
+        f"another {key}": (
+            [relation()], [relation(**{"value": f"{Y2}#amount", key: value})],
+            f"{ONLY_LATER}{Y1}#sets_it differs in {key}")
+        for key, value in {
+            "type": "implements", "authority": "federal", "basis": {"delegation": "us:regulations/9#b"},
+            "value": f"{Y2}#new", "amendment": {"operation": "replace"},
+        }.items()
+    },
+    "a field of the rule differs": (
+        [relation()], [{**OWN, "versions": [{"effective_from": "2026-10-01"}]}],
+        "differs in rule field versions"),
+    "no relation in it": ([{"name": "a", "kind": "source_relation"}], [], "has no source_relation mapping"),
+    "a value that moves": ([OWN], [], f"refers to {Y2}#amount, which the join moves to {Y1}"),
+    "the name of a rule": ([relation("new")], [], f"{Y1}#new is a source relation, and {Y2} has a rule"),
+    "it sets a joined rule": ([relation(target=f"{Y1}#amount", value="us:x#y")], [], "it would overwrite"),
+    "it sets a rule of the series": ([relation(target=f"{Y2}#new")], [], "it would overwrite"),
+    "two values for one target": (
+        [relation(), relation("b", value="us:x#y")], [], "option is set to different values by"),
+}
+
+
+@pytest.mark.parametrize("first, second, message", REFUSED_RELATIONS.values(), ids=REFUSED_RELATIONS.keys())
+def test_a_relation_that_the_join_could_change_is_refused(first, second, message) -> None:
+    late = [rule(start="2026-10-01"), rule("new", "2026-10-01")]
+    with pytest.raises(join.DatedRuleJoinError) as refused:
+        run([rule(), *first], [*late, *second])
+    assert message in str(refused.value)
+
+
+def test_relations_outside_the_series() -> None:
+    def joined(outside, first=()):
+        return run([rule(), *first], [rule(start="2026-10-01")], extra={"us:x": {"rules": [outside]}})
+
+    # The engine executes only `sets`; a State page that restates the rule stays.
+    assert joined(relation(type="restates", target=f"{Y1}#amount", value=None)) is not None
+    assert joined(relation()) is not None
+    assert joined(relation(), [relation()]) is not None
+    # It would put one value over the amounts of both years.
+    with pytest.raises(join.DatedRuleJoinError, match=f"us:x#sets_it sets {Y1}#amount"):
+        joined(relation(target=f"{Y1}#amount", value="us:x#own"))
+    with pytest.raises(join.DatedRuleJoinError, match=f"different values by {Y1}#sets_it and us:x#sets_it"):
+        joined(relation(value="us:x#own"), [relation()])
+
+
+# --- last year's amounts, printed again on the new page
+
+
+def versions(*items):
+    """(first day, last day or None, formula or table) -> versions"""
+    result = []
+    for start, end, content in items:
+        version = {"effective_from": start}
+        if end:
+            version["effective_to"] = end
+        version["values" if isinstance(content, dict) else "formula"] = content
+        result.append(version)
+    return result
+
+
+def dated(*items, **changes):
+    return rule(versions=versions(*items), **changes)
+
+
+LAST, NEW = ("2025-10-01", "2026-09-30"), ("2026-10-01", None)
+BLOCK = "if size <= limit:\n    small\nelse:\n    large"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("323", "323"), ("323", 323), ("323.00", "323"), (0.2, "0.20"), (BLOCK, "if size <= limit:\n  small else: large\n"),
+        ({1: 100, 2: 200}, {2: 200, 1: 100}),
+    ],
+)
+def test_a_reprinted_year_is_dropped_when_it_is_equal(first, second) -> None:
+    new = {1: 110, 2: 220} if isinstance(first, dict) else "340"
+    result = run([dated((LAST[0], None, first))], [dated((*LAST, second), (*NEW, new))])
+    assert result.payloads[Y1]["rules"][0]["versions"] == versions((*LAST, first), (*NEW, new))
+    assert result.payloads[Y2]["rules"] == []
+
+
+def test_a_reprinted_year_with_two_versions() -> None:
+    halves = [("2025-10-01", "2026-02-28", "1"), ("2026-03-01", "2026-09-30", "2")]
+    first = dated(halves[0], (halves[1][0], None, "2"))
+    for printed in (halves, halves[1:]):
+        result = run([first], [dated(*printed, (*NEW, "3"))])
+        assert result.payloads[Y1]["rules"][0]["versions"] == versions(*halves, (*NEW, "3"))
+    with pytest.raises(join.DatedRuleJoinError, match="amount is 2 in .* but 1 in .* for 2025-10-01 to 2026-02-28"):
+        run([first], [dated((*LAST, "2"), (*NEW, "3"))])
+
+
+def test_a_third_year_can_print_both_years_before_it() -> None:
+    declared = series(
+        ("2025-10-01", "2026-09-30", [Y1]),
+        ("2026-10-01", "2027-09-30", [Y2]),
+        ("2027-10-01", "2028-09-30", [Y3]),
+    )
+    years = [(*LAST, "1"), ("2026-10-01", "2027-09-30", "2"), ("2027-10-01", None, "3")]
+    second = dated(years[0], ("2026-10-01", None, "2"))
+
+    def third(*printed):
+        return run([rule()], [second], declared=declared, extra={Y3: {"rules": [dated(*printed)]}})
+
+    for printed in (years, years[1:], years[2:]):
+        assert third(*printed).payloads[Y1]["rules"][0]["versions"] == versions(*years)
+    with pytest.raises(join.DatedRuleJoinError, match=f"amount is 9 in {Y3} but 2 in {Y2}"):
+        third(("2026-10-01", "2027-09-30", "9"), years[2])
+    # A program of the last two years has no module to compare the first one with.
+    with pytest.raises(join.DatedRuleJoinError, match="from 2025-10-01 that overlaps 2026-10-01"):
+        run([], [second], declared=declared, scope=[Y2, Y3], extra={Y3: {"rules": [dated(*years[2:])]}})
+
+
+REPRINTS = {
+    "another amount": (
+        "323", [(*LAST, "324"), (*NEW, "340")],
+        f"amount is 324 in {Y2} but 323 in {Y1} for 2025-10-01 to 2026-09-30; one of them is wrong"),
+    "another formula": ("a + b", [(*LAST, "a - b"), (*NEW, "a + b")], f"amount is a - b in {Y2} but a + b in {Y1}"),
+    "another text in a formula": ("a == 'b c'", [(*LAST, "a == 'b  c'"), (*NEW, "a")], "one of them is wrong"),
+    "another table cell": (
+        {1: 100, 2: 200}, [(*LAST, {1: 100, 2: 210}), (*NEW, {1: 1, 2: 2})],
+        f"is {{2: 210}} in {Y2} but {{2: 200}} in {Y1}"),
+    "a later first day": (
+        "323", [("2025-11-01", "2026-09-30", "323"), (*NEW, "340")],
+        "one amount for 2025-11-01 to 2026-09-30 in us:policies/a/y2 but for 2025-10-01 to 2026-09-30"),
+    "an earlier last day": (
+        "323", [("2025-10-01", "2026-08-31", "323"), (*NEW, "340")], "one amount for 2025-10-01 to 2026-08-31"),
+    "a year that the program does not import": (
+        "323", [("2024-10-01", "2025-09-30", "310"), (*NEW, "340")], "no earlier period of the program gives"),
+    "it runs into the new year": (
+        "323", [("2025-10-01", "2026-10-31", "323"), ("2026-11-01", None, "340")],
+        "from 2025-10-01 that overlaps 2026-10-01"),
+    "it has no end": ("323", [(LAST[0], None, "323"), (*NEW, "340")], "from 2025-10-01 that overlaps 2026-10-01"),
+    "it is there twice": (
+        "323", [(*LAST, "323"), (*LAST, "323"), (*NEW, "340")], "from 2025-10-01 that overlaps 2026-10-01"),
+    "it comes after the new year": (
+        "323", [("2026-10-01", "2027-09-30", "340"), (*LAST, "323")], "from 2025-10-01 that overlaps 2027-10-01"),
+    "nothing for the new year": ("323", [(*LAST, "323")], "ends 2026-09-30, which leaves a gap before the end"),
+}
+
+
+@pytest.mark.parametrize("first, second, message", REPRINTS.values(), ids=REPRINTS.keys())
+def test_a_reprinted_year_that_is_not_equal_is_refused(first, second, message) -> None:
+    with pytest.raises(join.DatedRuleJoinError) as refused:
+        run([dated((LAST[0], None, first))], [dated(*second)])
+    assert message in str(refused.value)
 
 
 def test_three_years() -> None:
