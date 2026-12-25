@@ -26,7 +26,8 @@ Rules of one name are joined only when all of this holds:
 3. The declared periods are adjacent: each starts the day after the one before
    it ends. An overlap or a gap is refused.
 4. The versions of each rule cover its declared period exactly, from the first
-   day to the last, without an overlap or a gap.
+   day to the last, without an overlap or a gap. Only an amount of an earlier
+   period that a later page prints again may lie before it.
 
 An end date that a module leaves out is the one thing the declaration supplies.
 The FY2026 modules state "effective October 1, 2025 through September 30, 2026"
@@ -39,8 +40,26 @@ A rule that an earlier period defines and a later one does not would keep its
 old amount without a message. That is refused unless the series lists the name
 under ``carried_forward`` with the reason.
 
+A new page often prints last year's amounts beside the new ones, so its module
+holds both years under one name. The earlier period's module already gives those
+days. The version of the later module goes only when it starts and ends with
+versions of the earlier one and has their content; a difference is refused,
+because then one of the two modules is wrong.
+
 A reading note (``module.interpretations``) goes with the rules it affects, so
 an open question about one year's text stays in the joined program.
+
+Source relations
+----------------
+The engine executes one type, ``sets``: every version of the target becomes a
+version of the value, whatever its date. It finds both by module and name. A
+relation of the first period in use therefore stays where it is: its module
+keeps the joined rule, and the target gets the amounts of all the years. A later
+module may leave the relation out. If it states the same relation (every field
+equal, and a ``value`` that names the same joined rule), its copy goes. A
+relation that only a later module has would also apply to the years before it, so
+it is refused. So is a ``sets`` relation that would overwrite a joined rule, and
+a second one that gives another value to the same target.
 
 The declaration
 ---------------
@@ -50,11 +69,12 @@ that the source document states, and ``source`` says where it states them.
 period must import all of them.
 
 Everything else is refused with the names and modules involved. That includes a
-member module with a relation, because the engine binds a relation name by the
-module of the formula that reads it, and a name of a member module that a module
-outside the series also defines. A duplicate name outside a declared series is
-not touched here. The engine refuses it for derived rules, as before; the pinned
-engine and composer do not refuse a duplicate parameter.
+member module with a data relation or a derived relation, because the engine
+binds the name of one by the module of the formula that reads it, and a name of
+a member module that a module outside the series also defines. A duplicate name
+outside a declared series is not touched here. The engine refuses it for derived
+rules, as before; the pinned engine and composer do not refuse a duplicate
+parameter.
 """
 
 from __future__ import annotations
@@ -79,8 +99,10 @@ DESCRIPTIVE_RULE_FIELDS = frozenset(
     {"name", "versions", "metadata", "source", "source_url", "sources", "label", "description"}
 )
 JOINABLE_KINDS = frozenset({"parameter", "derived"})
+SOURCE_RELATION = "source_relation"
 VERSION_FIELDS = frozenset({"effective_from", "effective_to", "formula", "values"})
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 _DAY = dt.timedelta(days=1)
 
 
@@ -269,15 +291,86 @@ def _version_form(version: Mapping[str, Any]) -> tuple:
     return ("table", tuple(sorted(version["values"], key=str)))
 
 
-def _covering_versions(
-    rule: Mapping[str, Any], period: SeriesPeriod, at: str, *, closes: bool
+def _content(version: Mapping[str, Any]) -> Any:
+    """What the engine executes of a version.
+
+    323 equals '323.00'. The engine skips the line breaks and indents of a
+    formula, except inside a string or at the end of a comment.
+    """
+    if "values" in version:
+        return dict(version["values"])
+    formula = version["formula"]
+    text = str(formula).lower() if isinstance(formula, bool) else str(formula).strip()
+    if _NUMBER.fullmatch(text):
+        return Decimal(text)
+    return text if re.search("[\"'#]", text) else " ".join(text.split())
+
+
+def _shown(content: Any, other: Any) -> str:
+    """A version's content for a message; of two tables only the cells that differ."""
+    if isinstance(content, dict) and isinstance(other, dict):
+        content = {
+            key: value for key, value in content.items() if key not in other or other[key] != value
+        }
+    return " ".join(str(content).split())
+
+
+def _without_reprints(
+    name: str,
+    versions: list[dict[str, Any]],
+    period: SeriesPeriod,
+    module: str,
+    given: list[tuple[str, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """The rule's versions, checked to cover the period exactly.
+    """The versions without those that repeat an earlier period's amounts.
+
+    ``given`` holds the versions that the earlier modules give, each with an
+    end. A version that ends before the period must start and end with versions
+    of them and equal each one. What is not clearly such a version stays, and
+    ``_covering_versions`` refuses it.
+    """
+    passed: dt.date | None = None
+    for index, version in enumerate(versions):
+        start = _date(version.get("effective_from"), f"{module}#{name} effective_from")
+        end = version.get("effective_to")
+        end = None if end is None else _date(end, f"{module}#{name} effective_to")
+        if end is None or end >= period.start or end < start or (passed and start <= passed):
+            return versions[index:]
+        passed = end
+        same_days = []
+        for owner, earlier in given:
+            first = _date(earlier["effective_from"], owner)
+            last = _date(earlier["effective_to"], owner)
+            if first <= end and start <= last:
+                same_days.append((first, last, owner, _content(earlier)))
+        own = _content(version)
+        if not same_days:
+            raise DatedRuleJoinError(
+                f"{name} has a version for {start} to {end} in {module}, before {period.start}, "
+                "and no earlier period of the program gives those days"
+            )
+        for first, last, owner, content in same_days:
+            if content != own:
+                raise DatedRuleJoinError(
+                    f"{name} is {_shown(own, content)} in {module} but {_shown(content, own)} in "
+                    f"{owner} for {max(first, start)} to {min(last, end)}; one of them is wrong"
+                )
+        if (same_days[0][0], same_days[-1][1]) != (start, end):
+            raise DatedRuleJoinError(
+                f"{name} has one amount for {start} to {end} in {module} but for "
+                f"{same_days[0][0]} to {same_days[-1][1]} in {same_days[0][2]}; one of them is wrong"
+            )
+    return []
+
+
+def _covering_versions(
+    versions: list[dict[str, Any]], period: SeriesPeriod, at: str, *, closes: bool
+) -> list[dict[str, Any]]:
+    """The versions of a rule, checked to cover the period exactly.
 
     ``closes`` puts the period's last day on an open last version. It is set
     when a later period follows; the last period in use stays as published.
     """
-    versions = _versions(rule, at)
     expected = period.start
     for index, version in enumerate(versions):
         start = _date(version.get("effective_from"), f"{at} effective_from")
@@ -325,6 +418,7 @@ def _join_rule(
 ) -> dict[str, Any]:
     _, first_module, first = defined[0]
     versions: list[dict[str, Any]] = []
+    given: list[tuple[str, dict[str, Any]]] = []
     for position, (period, module, rule) in enumerate(defined):
         at = f"{module}#{name}"
         different = {
@@ -337,7 +431,12 @@ def _join_rule(
                 f"{first_module}#{name} and {at} have different shapes: "
                 + ", ".join(f"{key} {a!r} against {b!r}" for key, (a, b) in different.items())
             )
-        versions += _covering_versions(rule, period, at, closes=position < len(defined) - 1)
+        own = _versions(rule, at)
+        if given:
+            own = _without_reprints(name, own, period, module, given)
+        own = _covering_versions(own, period, at, closes=position < len(defined) - 1)
+        versions += own
+        given += [(module, version) for version in own]
     forms = {_version_form(version) for version in versions}
     if len(forms) != 1:
         raise DatedRuleJoinError(
@@ -363,9 +462,10 @@ def _move_interpretations(
 
     An engine that knows ``module.interpretations`` refuses a note whose
     ``affects`` names a rule of another module. ``home`` gives, for a module, the
-    module that now holds each rule the join took out of it. Two years can use
-    one note id, and an id is unique in a module, so the note that moves then
-    gets the first day of its period, from ``starts``, at the end of its id.
+    ``module#name`` that now stands for each rule the join took out of it. Two
+    years can use one note id, and an id is unique in a module, so the note that
+    moves then gets the first day of its period, from ``starts``, at the end of
+    its id.
     """
 
     notes = {}
@@ -387,7 +487,8 @@ def _move_interpretations(
                 raise DatedRuleJoinError(f"{module}: an interpretation has no list of rule names")
             groups: dict[str, list[Any]] = {}
             for name in affects:
-                groups.setdefault(home.get(module, {}).get(name, module), []).append(name)
+                holder, new = home.get(module, {}).get(name, f"{module}#{name}").split("#", 1)
+                groups.setdefault(holder, []).append(new)
             if set(groups) <= {module}:
                 staged[module].append(note)
                 continue
@@ -419,6 +520,101 @@ def _move_interpretations(
         replacements[module] = {**payload, "module": metadata}
 
 
+def _relation(rule: Mapping[str, Any], at: str) -> dict[str, Any]:
+    relation = rule.get(SOURCE_RELATION)
+    if not isinstance(relation, Mapping):
+        raise DatedRuleJoinError(f"{at} has no {SOURCE_RELATION} mapping")
+    # The engine reads a reference without its outer spaces.
+    return {key: v.strip() if isinstance(v, str) else v for key, v in relation.items()}
+
+
+def _repeated_relations(
+    relations: list[tuple[int, str, Mapping[str, Any]]],
+    homes: Mapping[str, str],
+    first: SeriesPeriod,
+) -> dict[str, str]:
+    """Each later relation that the first period has too -> the one that stays.
+
+    ``homes`` gives, for every definition of a joined rule, the one that stays.
+    """
+
+    def fields(rule: Mapping[str, Any], at: str) -> dict[str, Any]:
+        relation = _relation(rule, at)
+        if isinstance(relation.get("value"), str):
+            relation["value"] = homes.get(relation["value"], relation["value"])
+        others = {
+            key: value
+            for key, value in rule.items()
+            if key == "versions" or key not in DESCRIPTIVE_RULE_FIELDS | {SOURCE_RELATION}
+        }
+        return {**{f"rule field {key}": value for key, value in others.items()}, **relation}
+
+    kept: dict[str, dict[str, Any]] = {}
+    repeated: dict[str, str] = {}
+    for position, module, rule in relations:
+        at = f"{module}#{rule['name']}"
+        own = fields(rule, at)
+        if position == 0:
+            kept[at] = own
+            continue
+        same = [other for other, theirs in kept.items() if theirs == own]
+        if same:
+            repeated[at] = same[0]
+            continue
+        problem = "a relation that only a later period states would also apply before it"
+        for other, theirs in kept.items():
+            if theirs.get("target") == own.get("target"):
+                problem = f"{other} differs in " + ", ".join(
+                    f"{key} ({own.get(key)!r} against {theirs.get(key)!r})"
+                    for key in sorted(set(own) | set(theirs))
+                    if own.get(key) != theirs.get(key)
+                )
+                break
+        raise DatedRuleJoinError(
+            f"{at} is a source relation that no module for {first.label} has: {problem}"
+        )
+    return repeated
+
+
+def _check_relations(
+    scope: Iterable[str],
+    modules: Mapping[str, Mapping[str, Any]],
+    homes: Mapping[str, str],
+    members: set[str],
+    repeated: Mapping[str, str],
+) -> None:
+    """Refuse a relation of the program that the join would break or change."""
+    setters: dict[str, list[tuple[str, str, str]]] = {}
+    for target in sorted(scope):
+        for rule in _rules(modules.get(target, {})):
+            at = f"{target}#{rule.get('name')}"
+            if at in repeated or not isinstance(rule.get(SOURCE_RELATION), Mapping):
+                continue
+            relation = _relation(rule, at)
+            for value in relation.values():
+                if isinstance(value, str) and homes.get(value, value) != value:
+                    raise DatedRuleJoinError(
+                        f"{at} refers to {value}, which the join moves to {module_id(homes[value])}"
+                    )
+            # The other types of relation execute nothing.
+            overwritten = relation.get("target")
+            if relation.get("type") != "sets" or not isinstance(overwritten, str):
+                continue
+            if overwritten in homes or (target in members and module_id(overwritten) in members):
+                raise DatedRuleJoinError(
+                    f"{at} sets {overwritten}, a rule of the series: it would overwrite the "
+                    "amounts of every joined period"
+                )
+            setters.setdefault(overwritten, []).append((target, at, str(relation.get("value"))))
+    for overwritten, found in setters.items():
+        # The engine lets the last one win for all dates, without a message.
+        if len({value for _, _, value in found}) > 1 and any(m in members for m, _, _ in found):
+            raise DatedRuleJoinError(
+                f"{overwritten} is set to different values by "
+                + " and ".join(at for _, at, _ in found)
+            )
+
+
 def _join_series(
     series: Series, scope: frozenset[str], modules: Mapping[str, Mapping[str, Any]]
 ) -> tuple[dict[str, Mapping[str, Any]], Mapping[str, Any]] | None:
@@ -442,18 +638,23 @@ def _join_series(
 
     # name -> its one definition in each period, in period order.
     defined: dict[str, list[tuple[int, str, Mapping[str, Any]]]] = {}
+    relations: list[tuple[int, str, Mapping[str, Any]]] = []
     for position, period in enumerate(periods):
         for module in period.modules:
             for rule in _rules(modules[module]):
                 name = rule.get("name")
                 if not isinstance(name, str) or not name:
                     raise DatedRuleJoinError(f"{module} has a rule without a name")
+                if rule.get("kind") == SOURCE_RELATION:
+                    relations.append((position, module, rule))
+                    continue
                 if rule.get("kind") not in JOINABLE_KINDS:
-                    # The engine binds a relation name by the module of the
-                    # formula that reads it, and a joined formula moves.
+                    # The engine binds the name of a data relation or a derived
+                    # relation by the module of the formula that reads it, and a
+                    # joined formula moves.
                     raise DatedRuleJoinError(
                         f"{module}#{name} is a {rule.get('kind')!r} rule; a module of a joined "
-                        "series may hold only parameter and derived rules"
+                        "series may hold only parameter and derived rules and source relations"
                     )
                 entries = defined.setdefault(name, [])
                 if entries and entries[-1][0] == position:
@@ -461,6 +662,13 @@ def _join_series(
                         f"{name} is defined twice for {period.label}: {entries[-1][1]} and {module}"
                     )
                 entries.append((position, module, rule))
+
+    for _, module, rule in relations:
+        if rule["name"] in defined:
+            raise DatedRuleJoinError(
+                f"{module}#{rule['name']} is a source relation, and "
+                f"{defined[rule['name']][0][1]} has a rule with its name"
+            )
 
     last = len(periods) - 1
     unmatched = []
@@ -496,7 +704,12 @@ def _join_series(
 
     joined = {name: entries for name, entries in defined.items() if len(entries) > 1}
     members = {module for period in periods for module in period.modules}
-    moved = {f"{module}#{name}" for name, entries in joined.items() for _, module, _ in entries[1:]}
+    homes = {
+        f"{module}#{name}": f"{entries[0][1]}#{name}"
+        for name, entries in joined.items()
+        for _, module, _ in entries
+    }
+    repeated = _repeated_relations(relations, homes, periods[0])
     for target in sorted(scope - members):
         for rule in _rules(modules.get(target, {})):
             # Not only joined names: the pinned engine lets one of two
@@ -505,15 +718,7 @@ def _join_series(
                 raise DatedRuleJoinError(
                     f"{rule['name']} is defined in series {series.id} and {target} defines it too"
                 )
-    for target in sorted(scope):
-        for rule in _rules(modules.get(target, {})):
-            relation = rule.get("source_relation")
-            for value in relation.values() if isinstance(relation, Mapping) else ():
-                if isinstance(value, str) and value.strip() in moved:
-                    raise DatedRuleJoinError(
-                        f"{target}#{rule.get('name')} refers to {value.strip()}, which the join "
-                        f"moves to {joined[value.strip().split('#', 1)[1]][0][1]}"
-                    )
+    _check_relations(scope, modules, homes, members, repeated)
 
     # Each joined rule stays where its first period defines it, because that is
     # where existing importers read it; the later definitions go.
@@ -522,6 +727,8 @@ def _join_series(
         for module in period.modules:
             rules = []
             for rule in _rules(modules[module]):
+                if f"{module}#{rule['name']}" in repeated:
+                    continue
                 entries = joined.get(rule["name"])
                 if entries is None:
                     rules.append(rule)
@@ -531,9 +738,10 @@ def _join_series(
                     )
             replacements[module] = {**modules[module], "rules": rules}
     home: dict[str, dict[str, str]] = {}
-    for name, entries in joined.items():
-        for _, module, _ in entries[1:]:
-            home.setdefault(module, {})[name] = entries[0][1]
+    for old, new in {**homes, **repeated}.items():
+        if old != new:
+            module, name = old.split("#", 1)
+            home.setdefault(module, {})[name] = new
     starts = {module: period.start.isoformat() for period in periods for module in period.modules}
     _move_interpretations(replacements, home, starts)
     report = {

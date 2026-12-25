@@ -256,6 +256,125 @@ def test_undeclared_duplicate_is_still_refused(tmp_path: Path, engine: str) -> N
         build(small_corpus(tmp_path), SMALL_SPEC, tmp_path / "plain", engine, ())
 
 
+# --- a State's amounts of two years: its relation, and last year printed again
+
+
+def state_corpus(tmp_path: Path, later_relation: bool, change: tuple[str, str] | None = None) -> Path:
+    """The federal rule `option` gets its amounts from a State page of each year.
+
+    The second page prints both years. ``change`` replaces one text in it.
+    """
+    root = tmp_path / "rulespec-us"
+    page = "us-az:policies/allowance"
+
+    def money(name, *versions, **fields):
+        return {"name": name, "dtype": "Money", "unit": "USD", **fields, "versions": list(versions)}
+
+    def version(start, formula, end=None):
+        return {"effective_from": start, **({"effective_to": end} if end else {}), "formula": formula}
+
+    def sets(year):
+        return {
+            "name": "sets_option", "kind": "source_relation", "source": f"State page {year}",
+            "source_relation": {
+                "type": "sets", "target": "us:regulations/9#option", "authority": "state",
+                "value": f"{page}/{year}#state_allowance",
+                "basis": {"delegation": "us:regulations/9#option_delegation"},
+            },
+        }
+
+    household = {"kind": "derived", "entity": "Household", "period": "Month"}
+    last, new = ("2025-10-01", "2026-09-30"), "2026-10-01"
+    formula = "if state_rate > 0:\n    state_rate\nelse:\n    0"
+    first_page = [
+        sets("y1"),
+        money("state_rate", version(last[0], "323"), kind="parameter"),
+        money("state_allowance", version(last[0], formula), **household),
+    ]
+    second_page = [
+        *([sets("y2")] if later_relation else []),
+        money("state_rate", version(last[0], "323", last[1]), version(new, "340"), kind="parameter"),
+        money(
+            "state_allowance", version(last[0], formula, last[1]), version(new, formula), **household
+        ),
+    ]
+    federal = [
+        money("option", version(last[0], "0"), **household),
+        money("benefit", version(last[0], "option"), **household),
+    ]
+    for path, rules in {
+        "us/regulations/9": federal,
+        "us-az/policies/allowance/y1": first_page,
+        "us-az/policies/allowance/y2": second_page,
+    }.items():
+        file = root / f"{path}.yaml"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"format": "rulespec/v1", "rules": rules}
+        if path != "us/regulations/9":
+            payload["imports"] = ["us:regulations/9"]
+        text = yaml.safe_dump(payload, sort_keys=False)
+        if change and path.endswith("y2"):
+            assert change[0] in text
+            text = text.replace(*change)
+        file.write_text(text)
+    return root
+
+
+STATE_PAGES = ["policies/allowance/y1", "policies/allowance/y2"]
+STATE_SPEC = {
+    "program": "us-az/small", "period": "2025-10", "outputs": ["benefit"],
+    "scope": {"federal": ["regulations/9"], "state": STATE_PAGES},
+}
+STATE_SERIES = join.parse_series(
+    {
+        "format": join.SERIES_FORMAT,
+        "series": [
+            {
+                "id": "state",
+                "periods": [
+                    {"from": "2025-10-01", "to": "2026-09-30", "source": "a", "modules": ["us-az:policies/allowance/y1"]},
+                    {"from": "2026-10-01", "to": "2027-09-30", "source": "b", "modules": ["us-az:policies/allowance/y2"]},
+                ],
+            }
+        ],
+    }
+)
+
+
+@pytest.mark.parametrize("later_relation", [False, True], ids=["relation once", "relation on both pages"])
+def test_a_state_page_with_both_years_sets_each_year_its_amount(
+    tmp_path: Path, engine: str, later_relation: bool
+) -> None:
+    corpus = state_corpus(tmp_path, later_relation)
+    artifact = build(corpus, STATE_SPEC, tmp_path / "joined", engine, STATE_SERIES)
+    today = {**STATE_SPEC, "scope": {**STATE_SPEC["scope"], "state": STATE_PAGES[:1]}}
+    alone = build(corpus, today, tmp_path / "today", engine, STATE_SERIES)
+    # The federal rule itself says 0; only the relation gives it the State's amount.
+    assert run(engine, alone, "2026-09", {}, 0, ["benefit"]) == ["323"]
+    assert run(engine, alone, "2026-10", {}, 0, ["benefit"]) == ["323"]
+    assert run(engine, artifact, "2026-09", {}, 0, ["benefit"]) == ["323"]
+    assert run(engine, artifact, "2026-10", {}, 0, ["benefit"]) == ["340"]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (("'323'", "'324'"), "state_rate is 324 in us-az:policies/allowance/y2 but 323 in us-az:policies/allowance/y1"),
+        (("effective_to: '2026-09-30'\n    formula: '323'", "effective_to: '2026-10-31'\n    formula: '323'"),
+         "from 2025-10-01 that overlaps 2026-10-01"),
+        (("authority: state", "authority: federal"), "differs in authority"),
+        (("y2#state_allowance", "y2#state_rate"), "differs in value"),
+    ],
+    ids=["another amount for last year", "a version across the border", "another authority", "another value"],
+)
+def test_a_state_page_that_disagrees_with_the_first_one_is_refused(
+    tmp_path: Path, engine: str, change: tuple[str, str], message: str
+) -> None:
+    corpus = state_corpus(tmp_path, True, change)
+    with pytest.raises(join.DatedRuleJoinError, match=message):
+        build(corpus, STATE_SPEC, tmp_path / "out", engine, STATE_SERIES)
+
+
 @pytest.mark.parametrize(
     "text", ["a: 0777", "a: yes", "a: 1_000", "a: 1:30", "{1: 2, 1: 3}", "a: 0.12345678901234567890",
      "a: '1e3'", "a: '0o17'", "a: '-0o17'", "a: '+.5'", 'a: !!int "0777"', "[{a: 0777}]", "{x: &x {b: 1}, a: {<<: *x}}"]
@@ -425,7 +544,7 @@ def arizona(tmp_path_factory: pytest.TempPathFactory, engine: str) -> dict:
     files = [builder.module_file(corpus, module) for module in members]
     digest = [hashlib.sha256(file.read_bytes()).hexdigest() for file in files]
     built = {"corpus": corpus, "members": members}
-    for name, federal in {"one year": one_year, "joined": one_year + PAGES, "again": one_year + PAGES}.items():
+    for name, federal in {"today": one_year, "joined": one_year + PAGES, "again": one_year + PAGES}.items():
         program = {**spec, "scope": {**spec["scope"], "federal": federal}}
         built[name] = build(corpus, program, tmp / name, engine, series, state)
     assert [hashlib.sha256(file.read_bytes()).hexdigest() for file in files] == digest
@@ -441,10 +560,10 @@ def test_arizona_pays_each_fiscal_year_its_own_amounts(
         assert outcome == "holds"
         return float(amount)
 
-    assert benefit("joined", "2026-09") == benefit("one year", "2026-09") == fy2026
+    assert benefit("joined", "2026-09") == benefit("today", "2026-09") == fy2026
     assert benefit("joined", "2026-10") == benefit("joined", "2027-09") == fy2027
-    # Without the second year's modules, fiscal 2026 amounts go on for ever.
-    assert benefit("one year", "2026-10") == fy2026
+    # The defect: today's program pays fiscal 2026 amounts from October 2026.
+    assert benefit("today", "2026-10") == fy2026
     with pytest.raises(RuntimeError, match="version at 2027-10-01"):
         benefit("joined", "2027-10")
 
@@ -480,9 +599,9 @@ def _reads(artifact: Path, outputs: list[str]) -> set[str]:
 def test_the_join_adds_no_supplied_input(arizona) -> None:
     # A name that no rule in scope defines compiles as an input that the
     # caller must supply, without a message.
-    one_year = _reads(arizona["one year"], BENEFIT)
-    assert len(one_year) > 50
-    assert _reads(arizona["joined"], BENEFIT) == one_year
+    today = _reads(arizona["today"], BENEFIT)
+    assert len(today) > 50
+    assert _reads(arizona["joined"], BENEFIT) == today
 
 
 def test_the_joined_build_is_deterministic_and_copies_other_modules(arizona) -> None:
