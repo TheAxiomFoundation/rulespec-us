@@ -1,9 +1,9 @@
-"""Every State SNAP program pays the federal amounts of the month's fiscal year.
+"""The State SNAP programs pay the federal amounts of the month's fiscal year.
 
 rulespec-us#1394. The program files keep their name, ``fy-2026.yaml``. They also
 list USDA's pages for fiscal 2027, and the build joins the two years by date
 (tools/dated_rule_join.py). So September 2026 gets the fiscal 2026 amounts and
-October 2026 the new ones.
+October 2026 the new ones. Arizona and Colorado don't yet: see ``WAITING``.
 
 What stays last year's in October 2026, and is pinned here so that the repair
 shows up:
@@ -33,6 +33,14 @@ from test_snap_fiscal_year_join import COLA, MONTHS, builder, engine, join  # no
 ROOT = Path(__file__).resolve().parents[1]
 SPECS = {path.parts[-3]: path for path in sorted((ROOT / "programs").glob("*/snap/*.yaml"))}
 SEPTEMBER, OCTOBER = "2026-09", "2026-10"
+
+# These two still pay fiscal 2026 amounts from October 2026 (rulespec-us#1394).
+# Each has a waived module whose failure the validator checks by compiling it
+# through the State's program. The pinned validator can't join two years by
+# date, so with both years listed the waiver no longer matches. When a newer
+# validator is pinned, list the pages in the program and take the State out here.
+WAITING = {"us-az", "us-co"}
+CURRENT = sorted(set(SPECS) - WAITING)
 
 # USDA's amounts for the 48 States and D.C. that the arithmetic below uses:
 # rule, household size (None: one amount), fiscal 2026, fiscal 2027.
@@ -74,10 +82,16 @@ def test_the_arithmetic_uses_the_amounts_on_usdas_pages() -> None:
 
 
 def test_every_snap_program_reaches_every_year_of_the_series() -> None:
-    """Fails when a year joins the series and a SNAP program doesn't list it."""
+    """Fails when a year joins the series and a SNAP program doesn't list it.
+
+    It also fails when a program in ``WAITING`` lists a page of the new year, so
+    the exception can't outlive its reason.
+    """
     assert len(SPECS) >= 11
+    assert WAITING <= set(SPECS)
     declared = {module for period in COLA.periods for module in period.modules}
-    missing = {}
+    newer = {module for period in COLA.periods[1:] for module in period.modules}
+    missing, listed = {}, {}
     for state, path in SPECS.items():
         spec = yaml.safe_load(path.read_text())
         assert spec["program"] == f"{state}/snap"
@@ -90,9 +104,13 @@ def test_every_snap_program_reaches_every_year_of_the_series() -> None:
                 reached.add(target)
                 if builder.module_file(ROOT, target).is_file():
                     pending += _module(target).get("imports") or []
-        if declared - reached:
+        if state in WAITING:
+            if newer & reached:
+                listed[state] = sorted(newer & reached)
+        elif declared - reached:
             missing[state] = sorted(declared - reached)
     assert not missing, f"add these modules to the program's federal scope: {missing}"
+    assert not listed, f"take these States out of WAITING: {listed}"
 
 
 # --- households ---------------------------------------------------------------
@@ -133,8 +151,6 @@ YES = {
     "member_provided_employment_status_or_availability_information",
     "member_registered_for_work_or_registered_by_state",
     "member_reported_to_referred_suitable_employer_if_referred",
-    # Colorado divides by an assessment rate unless the assessor states a value.
-    "real_property_actual_value_reported_by_county_assessor",
 }
 AMOUNTS = {
     "federal_minimum_wage": "7.25",
@@ -142,12 +158,11 @@ AMOUNTS = {
     "member_age": 30,
     "student_age": 30,
 }
-SIZES = ("household_size", "az_utility_allowance_participant_count")
 
 # The case's word -> the program's fact, with the States that use another name.
 WORDS = {
-    "earned": {"": "snap_gross_monthly_earned_income", "us-co": "snap_countable_earned_income"},
-    "unearned": {"": "snap_total_monthly_unearned_income", "us-co": "assistance_payments"},
+    "earned": {"": "snap_gross_monthly_earned_income"},
+    "unearned": {"": "snap_total_monthly_unearned_income"},
     "shelter": {"": "household_shelter_costs_incurred", "us-ga": "monthly_allowable_shelter_costs"},
     "homeless_claim": {
         "": "snap_claimed_homeless_shelter_deduction",
@@ -204,7 +219,7 @@ def _benefits(
 
     always = {"start": "2026-01-01", "end": "2027-12-31"}
     people = [f"p{number}" for number in range(size)]
-    values = {**AMOUNTS, **dict.fromkeys(SIZES, size), **stated}
+    values = {**AMOUNTS, "household_size": size, **stated}
     inputs = [
         {
             # The engine finds a fact by its name and the entity's id, so each
@@ -280,14 +295,14 @@ CASES = {
 
 
 @pytest.mark.parametrize("case", CASES)
-@pytest.mark.parametrize("state", SPECS)
+@pytest.mark.parametrize("state", CURRENT)
 def test_a_household_before_and_after_october_1_2026(program, engine, state, case) -> None:  # noqa: F811
     amounts, september, october, elsewhere = CASES[case]
     expected = [elsewhere.get(state, september), october]
     assert _benefits(engine, program(state), state, 2, amounts) == expected
 
 
-@pytest.mark.parametrize("state", SPECS)
+@pytest.mark.parametrize("state", CURRENT)
 def test_no_program_answers_after_the_last_published_year(program, engine, state) -> None:  # noqa: F811
     # An open last version would go on paying fiscal 2027 amounts.
     with pytest.raises(RuntimeError, match="version at 2027-10-01"):
@@ -297,7 +312,7 @@ def test_no_program_answers_after_the_last_published_year(program, engine, state
 # --- what stays last year's in October 2026 -----------------------------------
 
 
-@pytest.mark.parametrize("state", SPECS)
+@pytest.mark.parametrize("state", CURRENT)
 def test_the_minimum_benefit_is_one_dollar_short_from_october(program, engine, state) -> None:  # noqa: F811
     # One person, 1,500 unearned. Net 1,291, then 1,283: both under the limit,
     # and 30% is more than the maximum allotment. So the minimum benefit is
@@ -309,28 +324,14 @@ def test_the_minimum_benefit_is_one_dollar_short_from_october(program, engine, s
 # Two people, 1,200 earned, 100 shelter and the State's allowance for a heating
 # bill. A is 1,200 - 240 - 209 = 751, then 743; half is 375.50, then 371.50.
 #               costs      Sep                          Oct
-#   AZ 323      423    47.50 ->  48, 703, 211, 335    51.50 ->  52, 691, 208, 354
 #   CA 663      763   387.50 -> 388, 363, 109, 437   391.50 -> 392, 351, 106, 456
-#   CO 594      694   318.50 -> 319, 432, 130, 416   322.50 -> 323, 420, 126, 436
 #   MA 914    1,014   638.50 -> 639, 112,  34, 512   642.50 -> 643, 100,  30, 532
 #   NY 877      977   601.50 -> 602, 149,  45, 501   605.50 -> 606, 137,  42, 520
 # (excess shelter costs, net income, 30% of it, benefit; NY outside the city and
 # Long Island). The other six programs read no State utility amount. When a
 # State's amount for October 2026 is encoded, its second amount changes.
 UTILITY = {
-    "us-az": (
-        335, 354,
-        {
-            "budgetary_unit_billed_separately_for_utility_expenses",
-            "budgetary_unit_has_verified_allowable_utility_expenses",
-            "budgetary_unit_obligated_to_pay_allowable_utility_expenses",
-            "budgetary_unit_obligated_to_pay_heating_or_cooling_expense_separately_from_rent_or_mortgage_on_regular_basis",
-        },
-    ),
     "us-ca": (437, 456, {"household_has_heating_and_cooling_costs_separate_from_rent_or_mortgage"}),
-    "us-co": (
-        416, 436, {"household_incurred_or_anticipated_heating_or_cooling_costs_separate_from_rent_or_mortgage"},
-    ),
     "us-ma": (512, 532, {"household_incurs_heating_or_cooling_expenses_separately_from_rent_or_mortgage"}),
     "us-ny": (
         501, 520, {"household_incurred_or_anticipated_heating_or_cooling_costs_separate_from_rent_or_mortgage"},

@@ -48,8 +48,9 @@ before. The manifest entry and `metadata.provenance` of a joined artifact carry
 `dated_rule_joins`: the periods, the sha256 of each member module, the joined
 names and the rules carried forward.
 
-Every SNAP program lists the modules of all the declared years.
-`tests/test_snap_programs_fiscal_2027.py` fails when one is missing.
+Every SNAP program lists the modules of all the declared years, except the
+States in `WAITING` in `tests/test_snap_programs_fiscal_2027.py`. That test
+fails when a module is missing, and when a waiting State lists a new year.
 
 ## Check the January 2026 Colorado SNAP direct output
 
