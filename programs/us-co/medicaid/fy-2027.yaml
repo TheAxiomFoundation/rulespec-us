@@ -29,7 +29,9 @@
 #   - Medicaid groups that are not in scope: deemed newborns, the months after a
 #     birth, transitional coverage, people aged or disabled without SSI, the
 #     working disabled, and the medically needy.
-#   - Months before October 2026: 42 USC 1396b(v)(5) starts then.
+#   - Months before October 2026. 42 USC 1396b(v)(5) starts then, but the engine
+#     does not refuse an earlier month. It answers with October's rules, so a
+#     refugee gets a wrong "no" for September.
 #
 # What the caller types in:
 #   - Each person's finished income, the family size and the poverty amount. No
@@ -358,7 +360,9 @@ transformations:
       + adult_group_income_limit_fpl_ratio
 
   # Medicaid: the share after the pipeline's 5 points, if they apply. The limits in
-  # 435.116, 435.118 and 435.119 are without them.
+  # 435.110, 435.116, 435.118 and 435.119 are without them. One share can serve all
+  # four groups because no two of Colorado's limits lie within 5 points of each
+  # other; tests/test_co_medicaid_chip_program.py checks that.
   - pattern: derived_formula
     name: household_income_as_fraction_of_fpl
     effective_from: '2026-10-01'
@@ -370,8 +374,7 @@ transformations:
       if medicaid_magi_household_runtime_inputs_valid: medicaid_household_eligibility_comparison_income_as_fraction_of_fpl
       else: co_income_share_above_every_limit
 
-  # The parent limit lies far below the adult limit, so it needs its own test: the 5
-  # points count here only if the parent limit is this person's highest.
+  # 435.110 takes a yes or no instead of a share.
   - pattern: derived_formula
     name: household_income_at_or_below_state_plan_income_standard
     effective_from: '2026-10-01'
@@ -379,18 +382,7 @@ transformations:
     dtype: Judgment
     period: Month
     source: programs/us-co/medicaid/fy-2027 join, income test for 42 CFR 435.110
-    formula: |-
-      medicaid_magi_household_runtime_inputs_valid
-      and (
-        medicaid_selected_budget_period_household_income_as_fraction_of_fpl
-          <= state_plan_parent_or_caretaker_income_standard_fpl_ratio
-        or (
-          state_plan_parent_or_caretaker_income_standard_fpl_ratio
-            == highest_applicable_magi_income_standard_fpl_ratio
-          and medicaid_household_eligibility_comparison_income_as_fraction_of_fpl
-            <= state_plan_parent_or_caretaker_income_standard_fpl_ratio
-        )
-      )
+    formula: household_income_as_fraction_of_fpl <= state_plan_parent_or_caretaker_income_standard_fpl_ratio
 
   # CHIP: the share before the 5 points, because the CHIP limit for children has
   # them already (265%). Taking them off here too would count them twice.

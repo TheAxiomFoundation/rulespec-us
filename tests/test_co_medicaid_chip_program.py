@@ -882,8 +882,9 @@ def test_income_under_the_tax_credit_rule_is_needed_above_the_highest_limit(prog
 def test_an_impossible_age_opens_no_group(program) -> None:
     # 435.150 asks for foster care at 18, so nobody under 18 can meet it.
     assert _holds(program, Household(set(), age=-1, income="0", facts=FOSTER_CARE)) == set()
-    # 4,000 x 12 / 15,960 = 300.8%: above every limit of a person of 17.
-    assert _holds(program, Household(set(), age=17, income="4000", facts=FOSTER_CARE)) == {VALID}
+    # 17, a parent earns 6,000: 6,000 x 12 / 21,640 = 332.7%, above every limit.
+    young = Household(set(), age=17, size=2, members=(Member("parent", 40, "6000"),), facts=FOSTER_CARE)
+    assert _holds(program, young) == {VALID}
 
 
 @pytest.mark.parametrize(
@@ -902,6 +903,12 @@ def test_a_choice_that_every_case_reads_has_no_default(program, name: str) -> No
     assert name in ran.stderr + ran.stdout
 
 
-def test_no_answer_before_october_2026(program) -> None:
-    before = _with(HOUSEHOLDS["adult_at_138_percent"], month=("2026-09-01", "2026-09-30"))
-    assert _ask(program, {"case": before}).returncode != 0
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="the engine drops the start date of a rule with one version, so September gets October's rules",
+)
+def test_a_refugee_still_gets_medicaid_in_september_2026(program) -> None:
+    # 42 USC 1396b(v)(5) applies "beginning on October 1, 2026".
+    september = _with(HOUSEHOLDS["refugee"], month=("2026-09-01", "2026-09-30"))
+    assert _holds(program, september) == _medicaid(ADULT)
