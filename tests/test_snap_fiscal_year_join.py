@@ -425,7 +425,7 @@ def arizona(tmp_path_factory: pytest.TempPathFactory, engine: str) -> dict:
     files = [builder.module_file(corpus, module) for module in members]
     digest = [hashlib.sha256(file.read_bytes()).hexdigest() for file in files]
     built = {"corpus": corpus, "members": members}
-    for name, federal in {"today": one_year, "joined": one_year + PAGES, "again": one_year + PAGES}.items():
+    for name, federal in {"one year": one_year, "joined": one_year + PAGES, "again": one_year + PAGES}.items():
         program = {**spec, "scope": {**spec["scope"], "federal": federal}}
         built[name] = build(corpus, program, tmp / name, engine, series, state)
     assert [hashlib.sha256(file.read_bytes()).hexdigest() for file in files] == digest
@@ -441,10 +441,10 @@ def test_arizona_pays_each_fiscal_year_its_own_amounts(
         assert outcome == "holds"
         return float(amount)
 
-    assert benefit("joined", "2026-09") == benefit("today", "2026-09") == fy2026
+    assert benefit("joined", "2026-09") == benefit("one year", "2026-09") == fy2026
     assert benefit("joined", "2026-10") == benefit("joined", "2027-09") == fy2027
-    # The defect: today's program pays fiscal 2026 amounts from October 2026.
-    assert benefit("today", "2026-10") == fy2026
+    # Without the second year's modules, fiscal 2026 amounts go on for ever.
+    assert benefit("one year", "2026-10") == fy2026
     with pytest.raises(RuntimeError, match="version at 2027-10-01"):
         benefit("joined", "2027-10")
 
@@ -480,9 +480,9 @@ def _reads(artifact: Path, outputs: list[str]) -> set[str]:
 def test_the_join_adds_no_supplied_input(arizona) -> None:
     # A name that no rule in scope defines compiles as an input that the
     # caller must supply, without a message.
-    today = _reads(arizona["today"], BENEFIT)
-    assert len(today) > 50
-    assert _reads(arizona["joined"], BENEFIT) == today
+    one_year = _reads(arizona["one year"], BENEFIT)
+    assert len(one_year) > 50
+    assert _reads(arizona["joined"], BENEFIT) == one_year
 
 
 def test_the_joined_build_is_deterministic_and_copies_other_modules(arizona) -> None:
