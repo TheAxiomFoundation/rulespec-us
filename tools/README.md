@@ -48,6 +48,10 @@ before. The manifest entry and `metadata.provenance` of a joined artifact carry
 `dated_rule_joins`: the periods, the sha256 of each member module, the joined
 names and the rules carried forward.
 
+A new page may print last year's amounts again: they are dropped if they equal
+last year's module, and refused if they do not. A `source_relation` stays with
+the first year's page and then carries the amounts of all the years.
+
 ## Check the January 2026 Colorado SNAP direct output
 
 Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
