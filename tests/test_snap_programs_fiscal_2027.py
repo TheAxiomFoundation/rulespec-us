@@ -10,6 +10,8 @@ Its households are tested here as if its file listed the pages: see ``TESTED``.
 
 All nine test savings (7 CFR 273.8) and residence (273.3), and say which
 households don't have to pass the savings test: see "savings and residence".
+The answers are for a household that has an application in hand or is certified,
+and for a full month.
 
 What stays last year's in October 2026. The tests pin the benefit that a
 household gets from it, in whole dollars, not the amount itself. So a small
@@ -208,7 +210,6 @@ WORDS = {
     "homeless_claim": "snap_claimed_homeless_shelter_deduction",
     "savings": "snap_countable_financial_resources",
     "excluded": "snap_income_exclusions",
-    "won": "lottery_gambling_winnings_received",
 }
 OTHER_WORDS = {
     "us-ga": {
@@ -216,6 +217,11 @@ OTHER_WORDS = {
         "homeless_claim": "claimed_allowable_shelter_expense_amount",
     },
 }
+# The seven programs of "savings and residence" ask who is elderly or disabled under a
+# name of their own. The name that the federal rule reads is worked out from it.
+SAID_AS = {"snap_member_is_elderly_or_disabled": "member_is_elderly_or_disabled"}
+# This output says "yes" when the program can't tell whether the household is eligible.
+CANT_TELL = "snap_open_for_no_benefit_due"
 # New York's categorical route asks separately whether there are earnings.
 WITH_EARNINGS = {"us-ny": {"household_has_earned_income_budgeted_for_snap"}}
 
@@ -226,7 +232,7 @@ def _facts_asked(program: dict) -> dict[str, tuple[bool, str]]:
     whose: dict[str, str] = {}
     yes_or_no: set[str] = set()
     seen: set[str] = set()
-    pending = ["snap_eligible", "snap_benefit"]
+    pending = ["snap_eligible", "snap_benefit"] + [CANT_TELL] * (CANT_TELL in rules)
 
     def walk(node: object, entity: str) -> None:
         if isinstance(node, list):
@@ -262,15 +268,20 @@ def _answers(
     amounts: dict[str, int], yes: set[str] = frozenset(), months: tuple[str, ...] = (SEPTEMBER, OCTOBER, NEXT_SEPTEMBER),
     no: set[str] = frozenset(), uncounted: set[str] | None = None, unstated: set[str] = frozenset(),
     first: set[str] = frozenset(), uncounted_no: set[str] = frozenset(), without_list: str | None = None,
-) -> list[tuple[bool, float]]:
-    """Is the household eligible, and its monthly benefit, in each month.
+    only_in: tuple[str, set[str]] | None = None,
+) -> list[tuple[bool | None, float]]:
+    """Is the household eligible (None: the program can't tell), and its monthly benefit, in each month.
 
     ``no``: facts of ``YES`` that don't hold. ``uncounted``: one more person in the
     list of members, who isn't counted in the household's size, with that person's facts;
     ``uncounted_no``: facts of ``YES`` that don't hold for that person.
     ``first``: facts of the first member alone. ``unstated``: facts that the request
     leaves out. ``without_list``: a list of members that it leaves out.
+    ``only_in``: one person, and the lists that name them, if not all.
     """
+    if state in SAVINGS_STATES:
+        yes, first = ({SAID_AS.get(fact, fact) for fact in facts} for facts in (yes, first))
+        uncounted = uncounted if uncounted is None else {SAID_AS.get(fact, fact) for fact in uncounted}
     program = json.loads(artifact.read_text())["program"]
     asked = _facts_asked(program)
     words = WORDS | OTHER_WORDS.get(state, {})
@@ -282,7 +293,7 @@ def _answers(
     assert all(asked[name][1] == "Person" for a, b in of_one.values() for name in a | b)
 
     always = {"start": "2026-01-01", "end": "2027-12-31"}
-    people = [f"p{number}" for number in range(size)] + (["uncounted"] if uncounted else [])
+    people = [f"p{number}" for number in range(size)] + (["uncounted"] if uncounted is not None else [])
     values = {**AMOUNTS, "household_size": size, **stated}
 
     def holds(name: str, entity_id: str) -> bool:
@@ -311,15 +322,17 @@ def _answers(
         if "member" in relation["name"] and relation["arity"] == 2 and not relation.get("derivation")
         and relation["name"] != without_list
         for person in people
+        if only_in is None or person != only_in[0] or relation["name"] in only_in[1]
     ]
     assert without_list is None or without_list in {relation["name"] for relation in program["relations"]}
     ids = {rule["name"]: rule.get("id", rule["name"]) for rule in program["derived"]}
     eligible, benefit = ids["snap_eligible"], ids["snap_benefit"]
+    cant_tell = [ids[CANT_TELL]] if CANT_TELL in ids else []
     queries = [
         {
             "entity_id": "h",
             "period": {"period_kind": "month", "start": MONTHS[month][0], "end": MONTHS[month][1]},
-            "outputs": [eligible, benefit],
+            "outputs": [eligible, benefit, *cant_tell],
         }
         for month in months
     ]
@@ -332,14 +345,20 @@ def _answers(
         raise RuntimeError(ran.stderr or ran.stdout)
     found = []
     for result in json.loads(ran.stdout)["results"]:
-        outcome = result["outputs"][eligible]["outcome"]
-        assert outcome in ("holds", "not_holds"), outcome
-        found.append((outcome == "holds", float(result["outputs"][benefit]["value"]["value"])))
+        outcomes = [result["outputs"][name]["outcome"] for name in (eligible, *cant_tell)]
+        assert set(outcomes) <= {"holds", "not_holds"}, outcomes
+        amount = float(result["outputs"][benefit]["value"]["value"])
+        if outcomes[1:] == ["holds"]:
+            assert (outcomes[0], amount) == ("not_holds", 0), "can't tell, and an answer beside it"
+            found.append((None, amount))
+        else:
+            found.append((outcomes[0] == "holds", amount))
     return found
 
 
 def _eligible_with_each(engine: str, artifact: Path, state: str, amounts: dict[str, int], facts: list[str]) -> set[str]:  # noqa: F811
-    """One person in October 2026, once for each fact: which facts, alone, make the household eligible."""
+    """One person in October 2026, once for each fact with the other answer: "yes", or "no" for one of ``YES``.
+    Which facts, alone, make the household eligible."""
     program = json.loads(artifact.read_text())["program"]
     words = WORDS | OTHER_WORDS.get(state, {})
     values = {**AMOUNTS, "household_size": 1, **{words[word]: amount for word, amount in amounts.items()}}
@@ -349,7 +368,7 @@ def _eligible_with_each(engine: str, artifact: Path, state: str, amounts: dict[s
         "inputs": [
             {
                 "name": f"us:program#input.{name}", "entity": entity, "entity_id": f"{entity}{number}", "interval": month,
-                "value": {"kind": "bool", "value": name in YES or name == fact}
+                "value": {"kind": "bool", "value": (name in YES) != (name == fact)}
                 if yes_or_no
                 else {"kind": "decimal", "value": str(values.get(name, 0))},
             }
@@ -381,7 +400,7 @@ def _eligible_with_each(engine: str, artifact: Path, state: str, amounts: dict[s
 
 def _benefits(*household, **more) -> list[float]:
     """The monthly benefit in each month. Here 0 means "not eligible": a household that
-    is eligible for nothing has a test of its own."""
+    is due nothing, or that a program can't tell about, has a test of its own."""
     found = _answers(*household, **more)
     assert all(eligible == (amount > 0) for eligible, amount in found), found
     return [amount for _, amount in found]
@@ -597,20 +616,57 @@ def test_new_yorks_150_percent_limit_is_the_states_2705(program, engine) -> None
     assert found == [0, 0, 0]
 
 
-# Eligible, and nothing is paid: 30% of net income is more than the maximum
-# allotment, and only one or two people have a minimum benefit (7 USC 2017(a)).
+# Nothing is due: 30% of net income is more than the maximum allotment, and only one or
+# two people have a minimum benefit (7 USC 2017(a)). For three or more the State may
+# deny the household, or keep it as eligible without benefits (273.10(e)(2)(iii)).
+#   True: it stays eligible. Alabama POE 1004 B, Massachusetts 106 CMR 364.600 (A)
+#   False: it is out. California ACL 14-63, North Carolina FNS 220.07
+#   None: the program can't tell. Florida's manual doesn't say. South Carolina's denies
+#     an application (page 182), but page 51 excepts households with the status
+#   not here: the manual closes the case, no rule on file does, and the program still
+#     says "eligible", as it did before. Only the amount is tested. Georgia DFCS 3210
+#     block 6, New York's SNAP Source Book section 5, Tennessee 24.02 page 12
+DUE_NOTHING = {"us-al": True, "us-ma": True, "us-ca": False, "us-nc": False, "us-fl": None, "us-sc": None}
+
+
+def _due_nothing(found: list, state: str, months: int) -> None:
+    """The first ``months`` answers are "not eligible", the others "due nothing"."""
+    assert found[:months] == [(False, 0)] * months
+    assert [amount for _, amount in found[months:]] == [0] * (3 - months)
+    if state in DUE_NOTHING:
+        assert [eligible for eligible, _ in found[months:]] == [DUE_NOTHING[state]] * (3 - months)
+
+
 # Four people, no shelter costs, at 200% of poverty from October (5,500), so over it
 # in September (5,360).
 #   Oct: 5,500 - 1,100 - 229 = 4,171; 1,251.30, more than 1,023
 #        New York, 400 for care: 3,771; 1,131.30, more than 1,023
-# California denies such a household of three or more (ACL 14-63).
 @pytest.mark.parametrize("state", ROUTE_TO_200_PERCENT)
-def test_a_household_can_be_eligible_for_nothing(program, engine, state) -> None:  # noqa: F811
+def test_a_household_that_is_due_nothing_at_200_percent(program, engine, state) -> None:  # noqa: F811
     care = {"care": 400} if state == "us-ny" else {}
-    for earned, october in [(5500, state != "us-ca"), (5501, False)]:
+    for earned, not_eligible in [(5500, 1), (5501, 3)]:
         amounts = {"earned": earned, "shelter": 0, **care}
-        found = _answers(engine, program(state), state, 4, amounts, ROUTE_TO_200_PERCENT[state])
-        assert found == [(False, 0), (october, 0), (october, 0)]
+        _due_nothing(_answers(engine, program(state), state, 4, amounts, ROUTE_TO_200_PERCENT[state]), state, not_eligible)
+
+
+@pytest.mark.parametrize("state", ["us-fl", "us-sc"])
+def test_an_ordinary_household_always_gets_an_answer(program, engine, state) -> None:  # noqa: F811
+    # "Can't tell" is only for three or more who are due nothing. All of these get cash
+    # aid or SSI, so no income limit stands in the way.
+    #   one or two: always the minimum, 24, when 30% of net income is more
+    #   three, 2,833 unearned: Oct 2,833 - 217 = 2,616; 784.80 -> 785; 808 - 785 = 23
+    #                          Sep 2,833 - 209 = 2,624; 787.20, more than 785
+    #   three, 2,903: Oct 2,686; 805.80 -> 806; 2. 2,911: Oct 2,694; 808.20, more than 808
+    # Florida's manual makes 2, 4 or 6 of 1, 3 or 5 (ESS 2610.0106.02); no case here is odd
+    # and that small.
+    yes = CASH_AID[state]
+    for size, unearned, september, october in [
+        (1, 0, (True, 298), (True, 306)), (1, 5000, (True, 24), (True, 24)), (2, 5000, (True, 24), (True, 24)),
+        (3, 0, (True, 785), (True, 808)), (3, 2833, (None, 0), (True, 23)), (3, 2903, (None, 0), (True, 2)),
+        (3, 2911, (None, 0), (None, 0)),
+    ]:
+        found = _answers(engine, program(state), state, size, {"unearned": unearned}, yes)
+        assert found == [september, october, october], (size, unearned)
 
 
 @pytest.mark.parametrize("state", TESTED)
@@ -651,16 +707,17 @@ TANF_SERVICE = {
 }
 # BAR said about the person (7 CFR 273.11(c)(1)).
 DISQUALIFIED_PERSON = {"member_disqualified_for_intentional_program_violation"}
-# A person who already takes part in another household this month (273.3(a)).
-# Massachusetts has a rule on file for it (106 CMR 362.100); the others state it.
-TAKES_PART_ELSEWHERE = {state: {"member_participates_in_another_household_this_month"} for state in SAVINGS_STATES} | {
-    "us-ma": {"person_participates_in_more_than_one_household_this_month"},
-}
+# A person who already takes part elsewhere this month: in another household, or with
+# the same one in another county, project area or State (273.3(a)). Massachusetts has a
+# rule on file for it (106 CMR 362.100). The others have a plain question.
+TAKES_PART_ELSEWHERE = {
+    state: {"member_already_participates_in_snap_elsewhere_this_month"} for state in SAVINGS_STATES
+} | {"us-ma": {"person_participates_in_more_than_one_household_this_month"}}
 # The whole household is out (273.2(j)(2)(vii)(B); South Carolina's manual page 45;
 # 106 CMR 367.800(E)): each of these closes both ways in.
 WORKFARE = "entire_household_disqualified_for_workfare_noncompliance"
-WHOLE_HOUSEHOLD_OUT = [(state, {WORKFARE}) for state in SAVINGS_STATES] + [
-    ("us-sc", {"entire_household_disqualified_from_receiving_snap_benefits"}),
+OUT_AS_A_WHOLE = "entire_household_disqualified_from_receiving_snap_benefits"  # for any reason
+WHOLE_HOUSEHOLD_OUT = [(state, {fact}) for state in SAVINGS_STATES for fact in (WORKFARE, OUT_AS_A_WHOLE)] + [
     ("us-sc", {"entire_household_institutionalized"}),
     ("us-ma", {
         "head_of_household_voluntarily_quit_job_while_participating", "household_within_head_quit_disqualification_period",
@@ -673,10 +730,14 @@ BARS = [
     "household_member_ineligible_due_to_drug_felony_fleeing_or_sentence_noncompliance",
 ]
 # Facts that a program file reads and no rule on file reads.
-LOST_THROUGH_WINNINGS = {"household_lost_eligibility_due_to_substantial_lottery_or_gambling_winnings"}
-NO_RULE_READS = {state: TAKES_PART_ELSEWHERE[state] | LOST_THROUGH_WINNINGS for state in SAVINGS_STATES} | {
-    "us-ma": {"snap_household_is_categorically_eligible"} | LOST_THROUGH_WINNINGS,
-    "us-nc": TAKES_PART_ELSEWHERE["us-nc"],
+MUST_REQUALIFY = {"household_must_requalify_after_losing_eligibility_through_winnings"}
+ON_EAEDC = "all_members_receive_or_authorized_eaedc_benefits"
+PLAIN = {OUT_AS_A_WHOLE, "member_is_elderly_or_disabled"}
+NO_RULE_READS = {state: PLAIN | TAKES_PART_ELSEWHERE[state] | MUST_REQUALIFY for state in SAVINGS_STATES} | {
+    "us-ma": PLAIN | {"snap_household_is_categorically_eligible", ON_EAEDC} | MUST_REQUALIFY,
+    "us-nc": PLAIN | TAKES_PART_ELSEWHERE["us-nc"],
+    # South Carolina's manual page 45 reads the fact about the whole household.
+    "us-sc": {"member_is_elderly_or_disabled"} | TAKES_PART_ELSEWHERE["us-sc"] | MUST_REQUALIFY,
 }
 
 # One person, 1,000 unearned: the arithmetic of "savings at the limit".
@@ -711,14 +772,14 @@ def test_every_program_asks_for_savings_and_residence(program, state) -> None:
 def test_who_the_new_facts_are_about(program, state) -> None:
     asked = _facts_asked(json.loads(program(state).read_text())["program"])
     route = CASH_AID[state] | TANF_SERVICE.get(state, set())
-    of_a_person = DISQUALIFIED_PERSON | ELDERLY | TAKES_PART_ELSEWHERE[state] | (route if state == "us-ga" else set())
+    of_a_person = DISQUALIFIED_PERSON | set(SAID_AS.values()) | TAKES_PART_ELSEWHERE[state] | (route if state == "us-ga" else set())
     of_the_household = set(BARS).union(
         *(facts for other, facts in WHOLE_HOUSEHOLD_OUT if other == state),
-        route if state != "us-ga" else set(), LOST_THROUGH_WINNINGS if state != "us-nc" else set(),
+        route if state != "us-ga" else set(), MUST_REQUALIFY if state != "us-nc" else set(),
     ) | {
         "snap_countable_financial_resources", "household_lives_in_application_state",
         "household_in_project_area_solely_for_vacation",
-    }
+    } | ({ON_EAEDC} if state == "us-ma" else set())
     assert {name: asked[name] for name in of_a_person} == dict.fromkeys(of_a_person, (True, "Person"))
     assert {name: asked[name][1] for name in of_the_household} == dict.fromkeys(of_the_household, "Household")
 
@@ -731,9 +792,8 @@ def test_the_eligibility_entries_read_rules_or_named_facts(program, state) -> No
     # that a rule in scope reads too, or one of NO_RULE_READS.
     spec = yaml.safe_load(SPECS[state].read_text())
     own = {rule["name"]: rule for rule in spec["transformations"]}
-    entries = ["snap_member_eligible", "snap_eligible_member_is_elderly_or_disabled", "snap_eligible"]
-    if state == "us-nc":
-        entries.append("at_least_one_member_authorized_for_work_first_employment_services")
+    entries = [name for name, rule in own.items() if rule["pattern"] == "derived_formula"]
+    assert {"snap_member_eligible", "snap_member_is_elderly_or_disabled", "snap_eligible"} <= set(entries)
     names = {word for name in entries for word in re.findall(r"[a-z]\w+", own[name]["formula"])}
     names -= {"and", "or", "not", "count_where", "member_of_household"}
     prefixes = {"federal": "us", "state": state}
@@ -787,6 +847,24 @@ def test_a_list_of_members_left_out_is_an_empty_list(program, engine, state) -> 
             _check(engine, program, state, OVER_GROSS, route[state], (0, 0), without_list=lost)
 
 
+def test_who_is_in_georgias_assistance_unit(program, engine) -> None:  # noqa: F811
+    # Two people with 1,000 of unearned income and savings of 5,000 that belong to the
+    # second one. Only the first gets SSI, so there is no status and no benefit. A list
+    # of the assistance unit without the second one reads as "everybody is on SSI":
+    #   Sep: 1,000 - 209 = 791; 238; 546 - 238 = 308. Oct: 783; 235; 562 - 235 = 327
+    # Nothing in the program can see that a list is short. The caller must give it whole.
+    household = ("us-ga", ORDINARY | {"savings": 5000}, set())
+    one_on_ssi = {"size": 2, "first": CASH_AID["us-ga"]}
+    _check(engine, program, *household, (0, 0), **one_on_ssi)
+    other_lists = {MEMBERS, MEMBERS_2012_J, GEORGIA_HOUSEHOLD}
+    _check(engine, program, *household, (308, 327), **one_on_ssi, only_in=("p1", other_lists))
+    # A person who may not take part isn't in the unit (3210 block 4). A member on SSI
+    # beside a noncitizen who isn't keeps the status, if the unit's list leaves that one out.
+    beside = {"first": CASH_AID["us-ga"], "uncounted": set(), "uncounted_no": {"member_is_us_citizen"}}
+    _check(engine, program, *household, (60, 71), **beside, only_in=("uncounted", other_lists))
+    _check(engine, program, *household, (0, 0), **beside)
+
+
 @pytest.mark.parametrize("state", SAVINGS_STATES)
 def test_cash_aid_or_ssi_lifts_the_savings_and_income_limits(program, engine, state) -> None:  # noqa: F811
     _check(engine, program, state, ORDINARY | {"savings": 50000}, CASH_AID[state], (60, 71))
@@ -795,13 +873,13 @@ def test_cash_aid_or_ssi_lifts_the_savings_and_income_limits(program, engine, st
 
 
 @pytest.mark.parametrize("state", SAVINGS_STATES)
-def test_cash_aid_or_ssi_can_make_a_household_eligible_for_nothing(program, engine, state) -> None:  # noqa: F811
+def test_a_household_on_cash_aid_or_ssi_that_is_due_nothing(program, engine, state) -> None:  # noqa: F811
     # Three people, 5,000 unearned: over every income limit, North Carolina's 200% of
     # poverty too (2 x 2,221 = 4,442, then 2 x 2,277 = 4,554).
     # Sep: 5,000 - 209 = 4,791; 1,437.30, more than 785
     # Oct: 5,000 - 217 = 4,783; 1,434.90, more than 808
-    for yes, eligible in [(CASH_AID[state], True), (set(), False)]:
-        assert _answers(engine, program(state), state, 3, {"unearned": 5000}, yes) == [(eligible, 0)] * 3
+    _due_nothing(_answers(engine, program(state), state, 3, {"unearned": 5000}, CASH_AID[state]), state, 0)
+    _due_nothing(_answers(engine, program(state), state, 3, {"unearned": 5000}), state, 3)
 
 
 @pytest.mark.parametrize("state", TANF_SERVICE)
@@ -875,13 +953,13 @@ LIFTS_THE_SAVINGS_LIMIT = {
 
 @pytest.mark.parametrize("state", SAVINGS_STATES)
 def test_no_other_fact_lifts_the_savings_limit(program, engine, state) -> None:  # noqa: F811
-    # One person with savings of 50,000 and one "yes" at a time, for every yes-or-no
-    # fact that the program asks. Tennessee has no status from a TANF service
+    # One person with savings of 50,000 and one answer turned round at a time, for every
+    # yes-or-no fact that the program asks. Tennessee has no status from a TANF service
     # (Policy 24.24), so only cash aid or SSI is left there.
     amounts = (OVER_GROSS | {"unearned": 2701} if state == "us-nc" else ORDINARY) | {"savings": 50000}
     asked = _facts_asked(json.loads(program(state).read_text())["program"])
-    facts = sorted(name for name, (yes_or_no, _) in asked.items() if yes_or_no and name not in YES)
-    assert len(facts) > 60
+    facts = sorted(name for name, (yes_or_no, _) in asked.items() if yes_or_no)
+    assert len(facts) > 60 and YES <= set(facts)
     found = _eligible_with_each(engine, program(state), state, amounts, facts)
     assert found == LIFTS_THE_SAVINGS_LIMIT[state]
 
@@ -897,7 +975,8 @@ def test_a_disqualified_member_brings_the_ordinary_limits_back(program, engine, 
     # size. The income and the savings stated here are that person's: they count in
     # full (273.11(c)(1)(i)). Those of a member on cash aid or SSI don't count
     # (273.8(e)(17)). Whether those of a member who only has the State's service
-    # count is open: Georgia's 3210 block 5 and South Carolina's 4.2 leave them out.
+    # count is open: Alabama's 801, Georgia's 3210 block 5 and South Carolina's 4.2 leave
+    # them out.
     facts = status[state] | {BAR}
     for amounts, elderly, expected in [
         (ORDINARY | {"savings": 3000}, set(), (60, 71)), (ORDINARY | {"savings": 3001}, set(), (0, 0)),
@@ -925,10 +1004,41 @@ def test_a_household_that_is_wholly_out_gets_nothing_on_either_way_in(program, e
 
 @pytest.mark.parametrize("state", ["us-fl", "us-ma"])
 def test_the_others_get_benefits_again_after_the_heads_sanction(program, engine, state) -> None:  # noqa: F811
-    # ESS 1410.1915, 106 CMR 367.800(E). Florida: the caller states the months in which
-    # the whole household is out as WORKFARE. The head's own sanction goes on.
-    over = {HEAD_SANCTIONED} if state == "us-fl" else {"head_of_household_voluntarily_quit_job_while_participating"}
-    _check(engine, program, state, ORDINARY, over, (60, 71))
+    # ESS 1410.1915, 106 CMR 367.800(E). A head who failed the work rules stands in the
+    # list beside a member who may take part. While the household is out nobody gets
+    # anything. Afterwards the member does, and the head's own sanction goes on.
+    head = {"member_sanctioned_for_noncompliance_with_work_requirement_of_section_273_7"}
+    after, during = {HEAD_SANCTIONED}, {OUT_AS_A_WHOLE}
+    if state == "us-ma":
+        after = after | {"head_of_household_voluntarily_quit_job_while_participating"}
+        during = {"household_within_head_quit_disqualification_period"}
+    for amounts, afterwards in [(ORDINARY, (60, 71)), (ORDINARY | {"savings": 3001}, (0, 0))]:
+        _check(engine, program, state, amounts, CASH_AID[state] | after | during, (0, 0), uncounted=head)
+        _check(engine, program, state, amounts, CASH_AID[state] | after, afterwards, uncounted=head)
+    # The head alone gets nothing afterwards either.
+    _check(engine, program, state, ORDINARY, after | head, (0, 0))
+
+
+def test_a_head_who_refuses_to_register_ends_a_first_application_in_florida(program, engine) -> None:  # noqa: F811
+    # ESS 1410.1915: "deny the application", for everybody and without a sanction period.
+    # Two others, 2,320 of earnings: over September's gross limit, 2,292, under October's.
+    #   Oct: 2,320 - 464 - 217 = 1,639; 1,900 - 819.50 is over the limit, 769; net 870;
+    #        261; 562 - 261 = 301
+    amounts = {"earned": 2320, "shelter": 1900}
+    refuses = {"size": 2, "uncounted": set(), "uncounted_no": {"member_registered_for_work_or_registered_by_state"}}
+    _check(engine, program, "us-fl", amounts, {HEAD_SANCTIONED}, (0, 301), **refuses)
+    _check(engine, program, "us-fl", amounts, {HEAD_SANCTIONED, OUT_AS_A_WHOLE}, (0, 0), **refuses)
+
+
+def test_massachusetts_own_cash_aid_keeps_the_status(program, engine) -> None:  # noqa: F811
+    # A household wholly on EAEDC: a disqualified member is only left out (273.2(j)(4)(iv),
+    # 106 CMR 365.180 (C)(2)). A head's work failure ends the status ((j)(4)(v), (C)(1)).
+    amounts, status = ORDINARY | {"savings": 50000}, CASH_AID["us-ma"]
+    beside = {"uncounted": DISQUALIFIED_PERSON}
+    _check(engine, program, "us-ma", amounts, status | {ON_EAEDC, BAR}, (60, 71), **beside)
+    _check(engine, program, "us-ma", amounts, status | {BAR}, (0, 0), **beside)
+    _check(engine, program, "us-ma", amounts, status | {ON_EAEDC, HEAD_SANCTIONED}, (0, 0), **beside)
+    _check(engine, program, "us-ma", amounts, {ON_EAEDC, BAR}, (0, 0), **beside)
 
 
 @pytest.mark.parametrize("state", SAVINGS_STATES)
@@ -953,7 +1063,7 @@ def test_the_other_rules_on_persons_still_hold(program, engine, state) -> None: 
 
 
 @pytest.mark.parametrize("state", SAVINGS_STATES)
-def test_nobody_takes_part_in_two_households_in_one_month(program, engine, state) -> None:  # noqa: F811
+def test_nobody_takes_part_twice_in_one_month(program, engine, state) -> None:  # noqa: F811
     # 273.3(a). Only that person is out: a member beside them keeps the benefit. The
     # State's status doesn't lift this rule (273.2(j)(2)(xi)).
     elsewhere = TAKES_PART_ELSEWHERE[state]
@@ -970,10 +1080,12 @@ def test_nobody_takes_part_in_two_households_in_one_month(program, engine, state
 # limit and the gross income limit holds (7 CFR 273.8(b), 273.9(a), 271.2). Alabama's
 # 1102 A and Georgia's 3400 block 4 say so; in the other States it is our best reading.
 # The person's facts, the facts of YES that they lack, and what the household states.
+# The person who takes part elsewhere: TAKES_PART_ELSEWHERE.
 NOT_A_MEMBER = {
     "disqualified for a violation": (DISQUALIFIED_PERSON, set(), {BAR}),
     "an ineligible noncitizen": (set(), {"member_is_us_citizen"}, set()),
     "without a Social Security number": ({"member_refused_or_failed_to_provide_or_apply_for_ssn"}, set(), set()),
+    "takes part elsewhere": (None, set(), set()),
 }
 
 
@@ -981,7 +1093,7 @@ NOT_A_MEMBER = {
 @pytest.mark.parametrize("state", SAVINGS_STATES)
 def test_only_an_elderly_person_who_may_take_part_lifts_a_limit(program, engine, state, who) -> None:  # noqa: F811
     of_the_person, not_theirs, of_the_household = NOT_A_MEMBER[who]
-    beside = {"uncounted": ELDERLY | of_the_person, "uncounted_no": not_theirs}
+    beside = {"uncounted": ELDERLY | (of_the_person or TAKES_PART_ELSEWHERE[state]), "uncounted_no": not_theirs}
     # North Carolina: with a bar, or the 200% route of every application is open.
     facts = of_the_household | NO_ROUTE[state]
     _check(engine, program, state, ORDINARY | {"savings": 3000}, facts, (60, 71), **beside)
@@ -993,6 +1105,32 @@ def test_only_an_elderly_person_who_may_take_part_lifts_a_limit(program, engine,
     # Beside an elderly member who may take part, both limits are lifted.
     _check(engine, program, state, OLD | {"savings": 4500}, facts, (166, 178), first=ELDERLY, **beside)
     _check(engine, program, state, OLD | {"savings": 4751}, facts, (0, 0), first=ELDERLY, **beside)
+
+
+@pytest.mark.parametrize("who", NOT_A_MEMBER)
+@pytest.mark.parametrize("state", SAVINGS_STATES)
+def test_whose_age_lifts_the_cap_on_the_shelter_deduction(program, engine, state, who) -> None:  # noqa: F811
+    # Only a household with an elderly or disabled member has no cap (273.9(d)(6)(ii)). A
+    # noncitizen who may not take part, a person without a number and one who takes part
+    # elsewhere are no members (273.1(b)(7); Alabama's 1102 B, North Carolina's 340.12 B).
+    # A person disqualified under 273.11(c)(1) keeps the household's deductions as they
+    # were: our best reading (340.12 C).
+    #   Sep: 1,500 - 209 = 1,291; 1,900 - 645.50 = 1,254.50. With the cap, 744: net 547;
+    #        164.10 -> 165; 133. Without: net 36.50; 10.95 -> 11; 287
+    #   Oct: 1,500 - 217 = 1,283; 1,900 - 641.50 = 1,258.50. With the cap, 769: net 514;
+    #        154.20 -> 155; 151. Without: net 24.50; 7.35 -> 8; 298
+    of_the_person, not_theirs, of_the_household = NOT_A_MEMBER[who]
+    beside = {"uncounted": ELDERLY | (of_the_person or TAKES_PART_ELSEWHERE[state]), "uncounted_no": not_theirs}
+    amounts, facts = {"unearned": 1500, "shelter": 1900}, of_the_household | NO_ROUTE[state]
+    expected = (287, 298) if of_the_person == DISQUALIFIED_PERSON else (133, 151)
+    _check(engine, program, state, amounts, facts, expected, **beside)
+    _check(engine, program, state, amounts, facts, (287, 298), first=ELDERLY, **beside)
+    # Six people, 4,800 unearned, 3,100 shelter. The gross limit is 4,675, then 4,806, the
+    # net limit from October 3,697, the standard deduction for six 308.
+    #   Oct: 4,800 - 308 = 4,492; 3,100 - 2,246 = 854. With the cap, 769: net 3,723, over it.
+    #        Without: net 3,638; 1,091.40 -> 1,092; 1,463 - 1,092 = 371
+    expected = (0, 371) if of_the_person == DISQUALIFIED_PERSON else (0, 0)
+    _check(engine, program, state, {"unearned": 4800, "shelter": 3100}, facts, expected, size=6, **beside)
 
 
 class CountsTheDisqualifiedPerson(Exception):
@@ -1037,11 +1175,14 @@ WORK_FIRST = "individual_authorized_for_work_first_employment_services"
 @pytest.mark.parametrize("group", ["working_low_income_families", "non_custodial_parents"])
 def test_north_carolinas_work_first_service_has_no_income_limit(program, engine, group) -> None:  # noqa: F811
     # FNS 220.02 B, 220.05 A, 220.06 A 8. The first of the two has the service, the
-    # other one doesn't.
+    # other one doesn't. A person who may not take part is in no FNS unit (210.05), so
+    # their service gives the others no status.
     one = {"size": 2, "first": {f"{WORK_FIRST}_{group}"}}
     _check(engine, program, "us-nc", OVER_200_PERCENT, set(), (393, 419), **one)
     _check(engine, program, "us-nc", OVER_200_PERCENT, {BAR}, (0, 0), **one)
     _check(engine, program, "us-nc", OVER_200_PERCENT, set(), (0, 0), size=2)
+    noncitizen = {"uncounted": {f"{WORK_FIRST}_{group}"}, "uncounted_no": {"member_is_us_citizen"}}
+    _check(engine, program, "us-nc", OVER_200_PERCENT, set(), (0, 0), size=2, **noncitizen)
 
 
 def test_north_carolinas_service_that_can_be_anticipated(program, engine) -> None:  # noqa: F811
@@ -1055,37 +1196,38 @@ def test_north_carolinas_service_that_can_be_anticipated(program, engine) -> Non
     _check(engine, program, "us-nc", OVER_200_PERCENT, anticipated, (0, 0), size=2)
 
 
-@pytest.mark.parametrize(
-    ("won", "september", "october"), [(4499, 393, 419), (4500, 0, 419), (4749, 0, 419), (4750, 0, 0)],
-)
-def test_north_carolinas_status_ends_with_a_substantial_win(program, engine, won, september, october) -> None:  # noqa: F811
-    # 273.11(r): a win of the savings limit for elderly people or more, 4,500, then
-    # 4,750. FNS 390.20 B still prints 4,500.
-    amounts = OVER_200_PERCENT | {"won": won}
-    _check(engine, program, "us-nc", amounts, set(), (september, october), size=2, first={f"{WORK_FIRST}_non_custodial_parents"})
-
-
 def test_north_carolina_bars_the_status_after_a_loss_through_winnings(program, engine) -> None:  # noqa: F811
-    # FNS 220.03 D, 390.20 C.
-    facts = {"fns_unit_reapplies_after_losing_eligibility_due_to_lottery_gambling_winnings"}
-    _check(engine, program, "us-nc", ORDINARY | {"savings": 3000}, facts, (60, 71))
-    _check(engine, program, "us-nc", ORDINARY | {"savings": 3001}, facts, (0, 0))
+    # FNS 390.20 C 1: the unit applies again under the regular limits. C 2: if any member
+    # of the unit has moved out since, normal rules hold for both parts, the status too.
+    applies_again = {"fns_unit_reapplies_after_losing_eligibility_due_to_lottery_gambling_winnings"}
+    moved_out = {"member_of_fns_unit_that_lost_eligibility_due_to_lottery_gambling_winnings_moved_out"}
+    service = {"size": 2, "first": {f"{WORK_FIRST}_non_custodial_parents"}}
+    for household, more, status in [
+        (ORDINARY | {"savings": 3001}, {}, (60, 71)),
+        (ORDINARY | {"savings": 5000}, {}, (60, 71)),
+        (OVER_200_PERCENT, service, (393, 419)),
+    ]:
+        _check(engine, program, "us-nc", household, set(), status, **more)
+        _check(engine, program, "us-nc", household, applies_again, (0, 0), **more)
+        _check(engine, program, "us-nc", household, applies_again | moved_out, status, **more)
+    _check(engine, program, "us-nc", ORDINARY | {"savings": 3000}, applies_again, (60, 71))
 
 
 @pytest.mark.parametrize("state", sorted(set(SAVINGS_STATES) - {"us-nc"}))
 def test_a_loss_through_winnings_bars_the_status(program, engine, state) -> None:  # noqa: F811
     # 273.11(r)(1), 7 USC 2015(s)(2): until the household has qualified again under the
-    # ordinary limits. North Carolina has rules on file: the two tests above.
+    # ordinary limits. After that, or when it isn't that household any more, the answer is
+    # "no" and the status helps again. North Carolina has rules on file: the test above.
     for status in [routes[state] for routes in (CASH_AID, TANF_SERVICE) if state in routes]:
         _check(engine, program, state, ORDINARY | {"savings": 3001}, status, (60, 71))
-        _check(engine, program, state, ORDINARY | {"savings": 3001}, status | LOST_THROUGH_WINNINGS, (0, 0))
-        _check(engine, program, state, ORDINARY | {"savings": 3000}, status | LOST_THROUGH_WINNINGS, (60, 71))
-        _check(engine, program, state, OLD | {"savings": 4751}, status | LOST_THROUGH_WINNINGS, (0, 0), first=ELDERLY)
+        _check(engine, program, state, ORDINARY | {"savings": 3001}, status | MUST_REQUALIFY, (0, 0))
+        _check(engine, program, state, ORDINARY | {"savings": 3000}, status | MUST_REQUALIFY, (60, 71))
+        _check(engine, program, state, OLD | {"savings": 4751}, status | MUST_REQUALIFY, (0, 0), first=ELDERLY)
     if state == "us-fl":
         # 2,700 is over the gross limit for two: "two people in Florida over 130 percent".
         over_130_percent = {"earned": 2700, "shelter": 1900}
         _check(engine, program, state, over_130_percent, status, (183, 209), size=2)
-        _check(engine, program, state, over_130_percent, status | LOST_THROUGH_WINNINGS, (0, 0), size=2)
+        _check(engine, program, state, over_130_percent, status | MUST_REQUALIFY, (0, 0), size=2)
 
 
 # Income that 273.9(c) excludes doesn't count against a limit (273.10(e)(1)(i)(A)).

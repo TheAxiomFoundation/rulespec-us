@@ -4,6 +4,10 @@
 # executable benefit formula; encoded MA 106 CMR 364 slices are included so the
 # program can grow state-specific eligibility, income, deduction, proration, and
 # issuance-table behavior as those surfaces become executable.
+#
+# For a household that has an application in hand or is certified, and for a full
+# month. In the month of an application made after the 1st only a part is due, and
+# the program doesn't work it out (rulespec-us#2871).
 
 program: us-ma/snap
 period: 2026-01
@@ -190,9 +194,9 @@ transformations:
   # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
   # members, because their income and savings count. They don't make the household
   # eligible.
-  # Nor does a person who already takes part in another household this month
-  # (273.3(a)). Massachusetts: 106 CMR 362.100, with the exemption for shelter
-  # residents.
+  # Nor does a person who already takes part elsewhere this month (273.3(a)).
+  # Massachusetts: 106 CMR 362.100, another household or State, with the exemption
+  # for shelter residents.
   - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
@@ -208,10 +212,23 @@ transformations:
       and not snap_member_income_counted_in_entirety
       and individual_meets_dual_participation_restriction
 
+  # 7 USC 2012(j) counts every elderly or disabled person in the list of members, by
+  # this fact. A person who may not take part is no member (7 CFR 273.1(b)(7)): their
+  # age doesn't lift the cap on the shelter deduction (273.9(d)(6)(ii)). A person
+  # disqualified under 273.11(c)(1) keeps the household's deductions as they were.
+  - pattern: derived_formula
+    name: snap_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      member_is_elderly_or_disabled
+      and (snap_member_eligible or snap_member_income_counted_in_entirety)
+
   # The higher savings limit and the exemption from the gross income limit need an
-  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)). The
-  # federal rule counts everybody in the list of members. The deductions keep its
-  # count.
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)).
   - pattern: derived_formula
     name: snap_eligible_member_is_elderly_or_disabled
     effective_from: '2026-01-01'
@@ -229,15 +246,22 @@ transformations:
   # The status is still a fact that the caller states. 106 CMR 363.110 and 365.180
   # are on file, but they start from the status: no rule works it out, and none
   # holds the State's 200 percent amounts (364.976). Its bars come from 7 CFR
-  # 273.2(j)(2)(vii).
+  # 273.2(j)(2)(vii). Of those bars, only its head's work failure takes the status
+  # from a household wholly on EAEDC, the State's own cash aid (273.2(j)(4)(iv) and
+  # (v), 106 CMR 365.180(C)). No rule on file has that either, so the caller states
+  # the aid.
   # After a loss of eligibility through lottery or gambling winnings the status
-  # doesn't help until the household has qualified again under the ordinary limits
-  # (273.11(r)). No rule on file says this for Massachusetts, so the caller states it.
-  # A household that is wholly disqualified gets nothing on either way in.
+  # doesn't help that household until it has qualified again under the ordinary
+  # limits (273.11(r)).
+  # No rule on file says this for Massachusetts, so the caller states it.
+  # A household that is out as a whole gets nothing on either way in, whatever the
+  # reason: also one that a win put out and that hasn't applied again.
   # So does the household whose head quits a job while taking part (367.800(E)),
   # if 362.340 calls it a voluntary quit: not with good cause, and not for a head
-  # whom the work rules exempt. The rule on file has none of this, so the caller
-  # answers with it in mind.
+  # whom 362.310(C) exempts, except by (C)(8), the exemption for a job of 30 hours.
+  # The rule on file has none of this, so the caller answers with it in mind. A quit
+  # in the 60 days before the application (362.340(A)(1)) isn't encoded: the caller
+  # states it as a household that is out as a whole.
   - pattern: derived_formula
     name: snap_eligible
     effective_from: '2026-01-01'
@@ -248,13 +272,20 @@ transformations:
     formula: |-
       count_where(member_of_household, snap_member_eligible) > 0
       and snap_household_state_resident
+      and not entire_household_disqualified_from_receiving_snap_benefits
       and not entire_household_disqualified_for_workfare_noncompliance
       and not household_ineligible_due_to_head_voluntary_quit
       and (
         (
           snap_household_is_categorically_eligible
-          and not snap_regular_categorical_disqualification_applies
-          and not household_lost_eligibility_due_to_substantial_lottery_or_gambling_winnings
+          and (
+            not snap_regular_categorical_disqualification_applies
+            or (
+              all_members_receive_or_authorized_eaedc_benefits
+              and not household_head_disqualified_for_work_requirement_noncompliance
+            )
+          )
+          and not household_must_requalify_after_losing_eligibility_through_winnings
         )
         or (
           snap_standard_net_income_eligible
