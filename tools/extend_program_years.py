@@ -266,6 +266,15 @@ _ONE_DIGIT = re.compile(
 )
 
 
+# Words of the formula language. A formula of nothing else states something itself.
+_WORDS = frozenset({"and", "or", "not", "if", "elif", "else", "in", "is", "true", "false", "none", "null", "match"})
+
+
+def _asks(formula: Any) -> bool:
+    """Whether a formula reads anything: a rule, or a fact that somebody states."""
+    return any(word.lower() not in _WORDS for word in stop_tool.names_in(formula))
+
+
 def _has_number(formula: Any) -> bool:
     """Whether a formula has a number, also in a text such as a date."""
     return bool(re.search(r"(?<!\w)\.?\d", _ONE_DIGIT.sub(" ", str(formula))))
@@ -276,8 +285,10 @@ def _carried(
 ) -> dict[str, str]:
     """Rules without a later version -> the tested reason to keep them.
 
-    Such a rule goes on only if it holds no amount and reads a joined rule,
-    directly or through another rule that is carried forward.
+    Such a rule goes on only if it holds no amount and either reads a joined rule,
+    directly or through another rule that is carried forward, or reads no rule of
+    its file at all: then it only asks what is stated, for example the filing status,
+    and the year changes nothing in it.
     """
     reads: dict[str, list[str]] = {}
     for name in names:
@@ -288,9 +299,14 @@ def _carried(
                     f"{module}#{name} has no later version and holds an amount, so it can't be "
                     "carried forward"
                 )
+            if not _asks(version["formula"]):
+                raise YearsError(
+                    f"{module}#{name} has no later version and states something itself, so it "
+                    "can't be carried forward"
+                )
             words |= stop_tool.names_in(version["formula"])
         reads[name] = sorted(words & (joined | set(names)) - {name})
-    dated = set(joined)
+    dated = joined | {name for name in names if not reads[name]}
     while more := {name for name in names if name not in dated and dated & set(reads[name])}:
         dated |= more
     if left := sorted(set(names) - dated):
@@ -300,6 +316,8 @@ def _carried(
         )
     return {
         name: f"Holds no amount of its own. It reads {_and(reads[name])} by the day that is asked for."
+        if reads[name]
+        else "Holds no amount of its own and reads no rule of this file. It only asks what is stated."
         for name in names
     }
 

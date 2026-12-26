@@ -199,7 +199,10 @@ def with_rule(payload, *rules):
 
 
 SHARE = rule("share", "credit_amount * 0.5", kind="derived")
-SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
+SINGLE = rule("single", "status == 0 or status == 3", kind="derived", dtype="Judgment")
+CONSTANTS = [
+    rule("in_effect", content, kind="derived", dtype="Judgment") for content in ("true", "not false", "'holds'")
+]
 FIRST_YEAR = [
     rule("first", f"credit_amount if {condition} else 0", kind="derived")
     for condition in ("tax_year == 2026", "code == 26", 'year_end <= "2026-12-31"', "share < .5")
@@ -216,7 +219,16 @@ FIRST_YEAR = [
         (NEW, changed(document_2027(), "credit_limits", values={1: 510}), "different forms"),
         (NEW, without(document_2027(), "credit_amount"), "credit_amount has no later version and holds an amount"),
         (OLD, with_rule(document_2026(), SHARE), "share has no later version and holds an amount"),
-        (OLD, with_rule(document_2026(), SINGLE), "single has no later version and reads no rule that has one"),
+        *((OLD, with_rule(document_2026(), item), "in_effect has no later .* states something") for item in CONSTANTS),
+        (
+            OLD,
+            with_rule(
+                document_2026(),
+                rule("one", "other_one", kind="derived"),
+                rule("other_one", "one", kind="derived"),
+            ),
+            "one has no later version and reads no rule that has one",
+        ),
         *(
             (OLD, with_rule(document_2026(), first), "first has no later version and holds an amount")
             for first in FIRST_YEAR
@@ -239,6 +251,18 @@ def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, pay
     tree.put(target, payload)
     with pytest.raises(ValueError, match=reason):
         tree.script()
+
+
+def test_a_rule_that_only_asks_what_is_stated_goes_on(tree) -> None:
+    counted = rule("counted", "credit_amount if single else 0", kind="derived")
+    tree.put(OLD, with_rule(document_2026(), SINGLE, counted))
+    entries = json.loads(tree.script()[years.SERIES])["series"]
+    (entry,) = [entry for entry in entries if entry["id"] == "irs-credit"]
+    carried = entry["periods"][0]["carried_forward"]
+    assert carried["single"] == (
+        "Holds no amount of its own and reads no rule of this file. It only asks what is stated."
+    )
+    assert carried["counted"].startswith("Holds no amount of its own. It reads credit_amount and single")
 
 
 def test_a_file_for_another_year_has_the_same_names(tree) -> None:
