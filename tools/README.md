@@ -8,8 +8,9 @@ axiom-compose + axiom-rules-engine (pinned refs in the workflow env):
   that fails to compile fails the check, so spec/corpus drift (renamed module
   paths, coverage-gate violations) is caught at PR time.
 - **On main** it publishes `dist/` — provenance-stamped `*.compiled.json`,
-  composed `*.rulespec.yaml`, and `manifest.json` — as a GitHub release
-  tagged `program-artifacts-<shortsha>`.
+  composed `*.rulespec.yaml`, `*.joined.tar` for a program with two fiscal
+  years, and `manifest.json` — as a GitHub release tagged
+  `program-artifacts-<shortsha>`.
 
 Every artifact's `metadata.provenance` records the corpus SHA, spec path +
 sha256, composer version, and engine version; the manifest carries the same
@@ -36,6 +37,23 @@ AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/build_program_artifacts.py           # writes dist/
 ```
 
+Rebuild a program from a release, in a clone that holds the manifest's
+`corpus.sha` and with an engine built from its `engine.git_sha`:
+
+```bash
+gh release download program-artifacts-<shortsha> --dir release \
+  --pattern manifest.json --pattern 'us-ca-snap.*'
+AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
+  python tools/rebuild_program.py us-ca-snap --release release
+```
+
+This compiles the released YAML and compares the result with the released
+program, as JSON and without `metadata.provenance`. The modules come from that
+commit. For a program with two fiscal years, those that the build joined come
+from `*.joined.tar`: no commit holds them, and without them the YAML doesn't
+give the released program. The manifest entry has the sha256 of the archive and
+of each module under `joined_modules`.
+
 ## One program, two fiscal years
 
 A yearly document (a SNAP COLA memo) is its own module per year, with the same
@@ -51,6 +69,10 @@ names and the rules carried forward.
 A new page may print last year's amounts again: they are dropped if they equal
 last year's module, and refused if they do not. A `source_relation` stays with
 the first year's page and then carries the amounts of all the years.
+
+A SNAP program lists the modules of all the declared years, or its State stands
+in `WAITING` in `tests/test_snap_programs_fiscal_2027.py` with the reason. That
+test fails when a module is missing, and when a waiting State lists a new year.
 
 ## Check the January 2026 Colorado SNAP direct output
 

@@ -14,7 +14,8 @@ Modes:
   --check      compile everything, write nothing; exit 1 if any spec outside
                tools/known-broken-specs.txt fails (and if an allowlisted spec
                unexpectedly succeeds, say so, so the allowlist shrinks).
-  (default)    build dist/: composed modules, stamped artifacts, manifest.json.
+  (default)    build dist/: composed modules, stamped artifacts, manifest.json,
+               and the joined modules of a program with two fiscal years.
 
 Requirements: `axiom_compose` importable, AXIOM_RULES_ENGINE_BIN pointing at an
 axiom-rules-engine binary, and this script running from (or given) the corpus
@@ -26,12 +27,14 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -357,6 +360,40 @@ def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
             shutil.copyfile(source, destination)
 
 
+def joined_stage(build: SpecBuild, module_path: Path) -> Path:
+    """Where ``build_program`` stages the corpus copy of a joined program."""
+    country = build.jurisdiction.split("-", 1)[0]
+    return module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+
+
+def named_joined_modules(dated_joins: list[dict]) -> list[str]:
+    """The modules that the joins rewrote: every module of every joined period."""
+    return sorted(
+        {module for join in dated_joins for period in join["periods"] for module in period["modules"]}
+    )
+
+
+def pack_joined_modules(stage: Path, dated_joins: list[dict], archive: Path) -> dict:
+    """Write the joined modules of ``stage`` to ``archive``; returns its manifest entry.
+
+    The composed YAML of a joined program gives that program only with these
+    modules, and no commit holds them. ``tools/rebuild_program.py`` reads them.
+
+    The bytes depend on the names and contents alone: sorted names, no time,
+    owner or mode of the building machine. The tar isn't compressed, because
+    compressed bytes can differ between builds of zlib.
+    """
+    modules = {}
+    with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for target in named_joined_modules(dated_joins):
+            content = module_file(stage, target).read_bytes()
+            member = tarfile.TarInfo(module_file(Path(), target).as_posix())
+            member.size, member.mode = len(content), 0o644
+            tar.addfile(member, io.BytesIO(content))
+            modules[target] = hashlib.sha256(content).hexdigest()
+    return {"archive": archive.name, "archive_sha256": sha256_file(archive), "modules": modules}
+
+
 def build_program(
     root: Path,
     build: SpecBuild,
@@ -414,8 +451,7 @@ def build_program(
     if outside:
         # The join was decided on `scope`; a module outside it was not checked.
         raise RuntimeError(f"composed imports are outside the joined scope: {outside}")
-    country = build.jurisdiction.split("-", 1)[0]
-    stage = module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+    stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
     for entry in join.report:
@@ -583,6 +619,15 @@ def main() -> int:
         shutil.copy2(module_path, dist / module_path.name)
         artifact_path = Path(shutil.copy2(artifact_path, dist / artifact_path.name))
 
+        joined = {}
+        if dated_joins:
+            joined["dated_rule_joins"] = dated_joins
+            joined["joined_modules"] = pack_joined_modules(
+                joined_stage(build, module_path),
+                dated_joins,
+                dist / f"{build.artifact_name}.joined.tar",
+            )
+
         program = json.loads(artifact_path.read_text())["program"]
         manifest_programs.append(
             {
@@ -600,7 +645,7 @@ def main() -> int:
                     "parameters": len(program.get("parameters", [])),
                     "relations": len(program.get("relations", [])),
                 },
-                **({"dated_rule_joins": dated_joins} if dated_joins else {}),
+                **joined,
             }
         )
         print(
