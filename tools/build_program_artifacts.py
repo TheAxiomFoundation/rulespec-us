@@ -463,7 +463,9 @@ def build_program(
     builds many programs.
     """
     join = None
-    if series or dated_rule_stops.assembled_head(root / build.spec_path):
+    spec = Path(build.spec_path)
+    recorded = spec.parts[:1] == ("programs",) and (root / dated_rule_stops.record_name(spec)).is_file()
+    if series or recorded or dated_rule_stops.assembled(root / spec):
         from axiom_compose import load_spec, with_corpus_index
 
         if modules is None:
@@ -506,6 +508,7 @@ def build_program(
     stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
+    dated_rule_stops.check_compiled(artifact_path, join)
     for entry in join.report:
         for period in entry["periods"]:
             period["modules"] = {
@@ -650,7 +653,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
 
     print("Loading shared RuleSpec corpus", flush=True)
     corpus_state = load_corpus_from_roots([root]) if builds else None
-    modules = corpus_modules(root, corpus_state) if builds and series else {}
+    modules = corpus_modules(root, corpus_state) if builds and series else None
 
     for build in builds:
         spec_rel = str(build.spec_path)

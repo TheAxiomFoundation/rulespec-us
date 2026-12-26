@@ -50,7 +50,8 @@ change to a rule file that brings one of these needs a new record in the same
 change. Commit the rule file, run the script with ``--main HEAD``, and commit what
 it writes. A change to this script alone needs none: the next run writes it. A
 stop that finds nothing any more is fine, because that is how the repair of a
-rule file ends it.
+rule file ends it. If the rule itself has gone, the record has to go with it: the
+build refuses a stop whose rule it can't find.
 """
 
 from __future__ import annotations
@@ -513,7 +514,7 @@ class _Source:
 
 
 def _names_read(rule: Mapping) -> set[str]:
-    return set().union(*(stop_tool.names_in(v.get("formula")) for v in rule.get("versions") or ()))
+    return set().union(*(stop_tool.names_in(v.get("formula")) for v in stop_tool.versions_of(rule)))
 
 
 def _printed(rule: Mapping) -> dict[Any, Decimal]:
@@ -601,9 +602,9 @@ def _result(
     """What the program reaches, stops and leaves open, once the join accepts it."""
     scope = join_tool.import_closure(program_roots(payload), modules)
     join = join_tool.join_dated_rules(all_series, scope, modules)
-    if not join:
-        return _Result(scope, False, [], {}, {})
     stops = stop_tool.find_stops(join, all_series, scope, modules, recorded)
+    if not join:  # A stop holds although an import has gone and no years are joined any more.
+        return _Result(scope, False, [stop.as_json() for stop in stops], {}, {})
     for target in sorted({*join.payloads, *(stop.rule.split("#")[0] for stop in stops)}):
         join_tool.refuse_scalars_a_rewrite_changes(_Source(modules.tree, target))
     if both := sorted(_amounts_in_program(payload) & stop_tool.changing_amounts(join, all_series)):
@@ -995,11 +996,17 @@ def _missing(
     if later := _later_modules(all_series, scope):
         return [f"{module} is missing" for _, module in later]
     result = _result(payload, all_series, modules, record["stops"])
-    stopped, covered = {stop["rule"] for stop in record["stops"]}, _issues(record)
+    join = join_tool.join_dated_rules(all_series, scope, modules)
+    stopped, covered = {(stop["rule"], stop["last_day"]) for stop in record["stops"]}, _issues(record)
     unread = [at for at, why in result.unread.items() if not why and at not in covered]
     state = [at for at in result.state if at not in covered]
     return [
-        *(f"{stop['rule']}: {stop['reason']}" for stop in result.stops if stop["rule"] not in stopped),
+        *(f"{at} has gone, and the record stops it" for at in stop_tool.gone(join, scope, modules, record["stops"])),
+        *(
+            f"{stop['rule']}: {stop['reason']}"
+            for stop in result.stops
+            if (stop["rule"], stop["last_day"]) not in stopped
+        ),
         *(f"{at} is a new amount that no rule reads, and no issue is named for it" for at in unread),
         *(f"{at} is a State amount of the old year without an end, and no issue is named for it" for at in state),
     ]

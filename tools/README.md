@@ -117,7 +117,9 @@ The record names the commit, the script, every rule file read (sha256), those
 issues and the *stops*: rules outside the series that would go on with an amount
 of the old year. The build ends them with that year (`tools/dated_rule_stops.py`),
 in the record or not. A program that `axiom-encode programs assemble` wrote names a
-record of its own, and the build refuses it without that record.
+record of its own, and the build refuses it without that record. After the engine
+ran, the build looks at the compiled program: it refuses it if a stopped rule could
+still answer after its last day, isn't there, or has other days than its file.
 
 `tests/test_program_years_guard.py` runs the script again for each pull request
 that changes a program file, a record or the series file, and refuses it if one

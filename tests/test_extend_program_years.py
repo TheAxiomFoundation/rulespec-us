@@ -544,6 +544,9 @@ def test_a_state_amount_of_the_old_year_is_named_with_an_issue(tree, content, st
         (rule("a", "2200", "2018-01-01", dtype="Text"), False),
         (rule("a", "children  # 2200", "2018-01-01", kind="derived"), False),
         (rule("a", "child_2200 + 12200 + 2200.5", "2018-01-01", kind="derived"), False),
+        # The short form of one version. Some 500 rule files have it.
+        ({**rule("a", ""), "versions": [], "effective_from": "2018-01-01", "formula": "2200"}, True),
+        ({"name": "a", "kind": "parameter", "dtype": "Money", "from": "2018-01-01", "formula": "2200"}, True),
     ],
 )
 def test_a_copied_amount_that_changes_is_found(tree, statute, stopped) -> None:
@@ -598,6 +601,25 @@ def test_the_earliest_end_counts(tree) -> None:
     assert (stop["last_day"], stop["amounts"]) == ("2026-09-30", ["41"])
 
 
+def test_each_version_has_its_own_stop(tree) -> None:
+    """A rule that copies a fiscal year's amount, and from November on a calendar year's."""
+    tree.put(OTHER[0], other_document("2025-10-01", None, "41"))
+    tree.put(OTHER[1], other_document("2026-10-01", "2027-09-30", "42"))
+    two = rule("both", "41", "2018-01-01")
+    two["versions"] += rule("both", "2200", "2026-11-01")["versions"]
+    tree.put(COPY, {"rules": [two]})
+    reader = with_rule(modules()[READER], rule("more", "other_limit * children", kind="derived"))
+    tree.put(READER, {**reader, "imports": [OLD, OTHER[0]]})
+    stops = json.loads(tree.script(SPEC, pairs=((OLD, NEW), OTHER))[RECORD])["stops"]
+    assert [(stop["last_day"], stop["amounts"]) for stop in stops] == [("2026-09-30", ["41"]), ("2026-12-31", ["2200"])]
+    assert years.outdated(tree, [RECORD]) == []
+    # The guard asks for each of the two by its day.
+    record = json.loads(tree[RECORD])
+    tree[RECORD] = json.dumps({**record, "stops": stops[:1], "series": {**record["series"], "irs-credit": "0"}})
+    (found,) = years.outdated(tree, [RECORD])
+    assert "both: Has 2200" in found
+
+
 def built(tree, folder):
     """The program file with its record on disk, and what the build has after the join."""
     for path in (SPEC, RECORD):
@@ -638,10 +660,36 @@ def test_without_a_record_the_build_is_as_before(tree, tmp_path) -> None:
 
 def test_the_build_ends_a_copied_amount_that_the_record_lacks_too(tree, tmp_path) -> None:
     tree.script(SPEC)
-    tree.put(COPY, {"rules": [rule("credit_under_another_name", "2200", "2018-01-01")]})
+    tree.put(COPY, with_rule(modules()[COPY], rule("credit_under_another_name", "2200", "2018-01-01")))
     spec, *rest = built(tree, tmp_path)
-    (ended,) = stop_tool.end_rules(*spec, *rest).payloads[COPY]["rules"]
-    assert ended["versions"][0]["effective_to"] == "2026-12-31"
+    *_, ended = stop_tool.end_rules(*spec, *rest).payloads[COPY]["rules"]
+    assert (ended["name"], ended["versions"][0]["effective_to"]) == ("credit_under_another_name", "2026-12-31")
+
+
+def test_a_stop_holds_when_the_first_year_has_gone(tree, tmp_path) -> None:
+    """The reader loses its import, so the program joins no years any more."""
+    tree.script(SPEC)
+    before = json.loads(tree[RECORD])["stops"]
+    tree.put(READER, {**modules()[READER], "imports": []})
+    spec, join, *rest = built(tree, tmp_path)
+    assert join is None
+    credit, *_ = stop_tool.end_rules(*spec, join, *rest).payloads[COPY]["rules"]
+    assert credit["versions"][0]["effective_to"] == "2026-12-31"
+    assert json.loads(tree.script(SPEC, pairs=(), unread={})[RECORD])["stops"] == before
+
+
+def test_a_stopped_rule_that_has_gone_needs_a_new_record(tree, tmp_path) -> None:
+    tree.script(SPEC)
+    tree.put(COPY, {"rules": [rule("renamed", "2200", "2018-01-01")]})
+    gone, renamed = years.outdated(tree, [RECORD])
+    assert f"{COPY}#credit_in_the_statute has gone, and the record stops it" in gone
+    assert "renamed: Has 2200" in renamed
+    spec, *rest = built(tree, tmp_path)
+    with pytest.raises(ValueError, match="credit_in_the_statute, and the program has no such rule any more"):
+        stop_tool.end_rules(*spec, *rest)
+    (stop,) = json.loads(tree.script(SPEC, pairs=())[RECORD])["stops"]
+    assert stop["rule"] == f"{COPY}#renamed"
+    assert years.outdated(tree, [RECORD]) == []
 
 
 def test_a_stop_stays_until_its_own_rule_is_repaired(tree, tmp_path) -> None:
@@ -677,7 +725,7 @@ def test_a_stop_does_nothing_once_the_rule_reads_the_yearly_amount(tree, tmp_pat
         (OLD, changed(document_2026(), "credit_limit", formula="700"), "credit_limits is a new amount that no"),
         # The repair that a stop waits for: the rule reads the yearly amount.
         (COPY, {"rules": [rule("credit_in_the_statute", "credit_amount", kind="derived")]}, None),
-        (COPY, {"rules": [rule("renamed", "2200", "2018-01-01")]}, "renamed: Has 2200"),
+        (COPY, with_rule(modules()[COPY], rule("another", "2200", "2018-01-01")), "another: Has 2200"),
         (NEW, changed(document_2027(), "credit_amount", unit="EUR"), "different shapes"),
         (READER, {"imports": [OLD, "us:statutes/1/absent"], "rules": []}, "no such rule file"),
     ],
