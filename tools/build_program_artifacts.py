@@ -566,13 +566,19 @@ def main() -> int:
     # modules into the artifact (observed: a legacy per-state repo resolving an
     # import the pinned corpus cannot). Neutral cwd keeps local builds
     # byte-identical to CI.
-    dist = (args.dist or args.root / "dist").resolve()
-    temporary = Path(tempfile.gettempdir()).resolve()
-    if dist in (temporary, *temporary.parents):
-        raise SystemExit(
-            f"The temporary folder {temporary} is the output folder or inside it; nothing "
-            "was written. Give another folder with --dist, or set TMPDIR."
-        )
+    dist = args.dist or args.root / "dist"
+    # tempfile tries a folder by writing a file there, so look at the named ones first.
+    # samefile, because one folder can have two names (letter case, a second mount).
+    named = [os.environ[name] for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)]
+    for folder in (*named, None):
+        temporary = Path(folder or tempfile.gettempdir()).resolve()
+        if not (dist.exists() and temporary.is_dir()):
+            continue
+        if any(place.samefile(dist) for place in (temporary, *temporary.parents)):
+            raise SystemExit(
+                f"The temporary folder {temporary} is the output folder or inside it; "
+                "nothing was written. Give another folder with --dist, or set TMPDIR."
+            )
     with tempfile.TemporaryDirectory(prefix="program-artifacts-") as workdir:
         return build_all(args, Path(workdir))
 

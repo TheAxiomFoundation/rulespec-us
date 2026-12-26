@@ -395,7 +395,11 @@ def test_the_output_folder_is_not_the_temporary_one(
 ) -> None:
     dist = tmp_path / "dist"
     (dist / inside).mkdir(parents=True)
-    monkeypatch.setattr(tempfile, "tempdir", str(dist / inside))
+    # A link gives the folder a second name.
+    (tmp_path / "again").symlink_to("dist")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "again" / inside))
+    # tempfile looks at TMPDIR again, and would write a file there to try it.
+    monkeypatch.setattr(tempfile, "tempdir", None)
     before = contents(dist)
     with pytest.raises(SystemExit) as stopped:
         run_build(stand_in.root, dist, stand_in.engine, *flags)
