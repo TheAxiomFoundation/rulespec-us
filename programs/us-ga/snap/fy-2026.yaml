@@ -12,7 +12,7 @@ outputs:
   - snap_eligible
   - snap_benefit
 
-auto_gate_outputs:
+acknowledged_incomplete:
   - snap_eligible
 
 scope:
@@ -27,6 +27,7 @@ scope:
     - regulations/7-cfr/273/9
     - regulations/7-cfr/273/9/d/6/iii
     - regulations/7-cfr/273/10
+    - regulations/7-cfr/273/11/c
     - regulations/7-cfr/273/24
     - regulations/7-cfr/275/23/d/1
     - regulations/7-cfr/275/23/d/2
@@ -49,6 +50,13 @@ scope:
     - statutes/7/2015/d/2/F
     - statutes/7/2015/e
     - statutes/7/2017/a
+    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
+    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
+    - policies/usda/fns/snap-fy2027-cola/page-3
+    - policies/usda/fns/snap-fy2027-cola/page-4
+    - policies/usda/fns/snap-fy2027-cola/page-5
+    - policies/usda/fns/snap-fy2027-cola/page-6
+    - policies/usda/fns/snap-fy2027-cola/page-7
 
   state:
     - policies/dfcs/snap/3210/block-2
@@ -61,38 +69,44 @@ scope:
     - policies/dfcs/snap/3618
 
 transformations:
-  - pattern: all_of
+  # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
+  # members, because their income and savings count. They don't make the household
+  # eligible.
+  - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
     entity: Person
     dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    conditions:
-      - snap_member_citizenship_or_alien_status_eligible
-      - snap_member_ssn_requirement_eligible
-      - snap_member_work_requirement_eligible
-      - snap_member_student_eligible
+    formula: |-
+      snap_member_citizenship_or_alien_status_eligible
+      and snap_member_ssn_requirement_eligible
+      and snap_member_work_requirement_eligible
+      and snap_member_student_eligible
+      and not snap_member_income_counted_in_entirety
 
-  - pattern: any_related
+  # A household with categorical status has no income limit and no savings limit
+  # (7 CFR 273.2(j)(2)(xi)). Everybody else has both (273.8, 273.9). Residence
+  # applies to all (273.3).
+  # Status: DFCS 3210 block 2. Bars: 7 CFR 273.2(j)(2)(vii).
+  - pattern: derived_formula
     name: snap_eligible
-    effective_from: '2026-01-01'
-    entity: Household
-    period: Month
-    source: us:statutes/7/2014
-    relation: member_of_household
-    condition: snap_member_eligible
-
-  - pattern: any_of
-    name: snap_income_eligible
     effective_from: '2026-01-01'
     entity: Household
     dtype: Judgment
     period: Month
-    source: axiom-programs/us-ga/snap/fy-2026 income-standard composition
-    conditions:
-      - categorically_eligible_for_snap
-      - snap_standard_income_eligible
+    source: us:statutes/7/2014
+    formula: |-
+      count_where(member_of_household, snap_member_eligible) > 0
+      and snap_household_state_resident
+      and (
+        (
+          categorically_eligible_for_snap
+          and not snap_regular_categorical_disqualification_applies
+        )
+        or (snap_standard_income_eligible and snap_financial_resources_within_limit)
+      )
 
   - pattern: sum_terms
     name: snap_countable_earned_income
