@@ -56,6 +56,33 @@ A SNAP program lists the modules of all the declared years, or its State stands
 in `WAITING` in `tests/test_snap_programs_fiscal_2027.py` with the reason. That
 test fails when a module is missing, and when a waiting State lists a new year.
 
+### Give a program the later year
+
+Nobody edits the list of a program file, or a yearly series, by hand. When the
+signed files of the later year are on main:
+
+```bash
+python tools/extend_program_years.py programs/us/fiit/fy-2026.yaml \
+  --join us:policies/irs/rev-proc-2025-32/capital-gains \
+         us:policies/irs/rev-proc-2026-35/section-3/03
+```
+
+It reads a commit of main and writes the series entry for each `--join`, the
+program file with the later files at the end of its list, and a record beside it
+(`fy-2026.years.json`). The same commit gives the same bytes. It writes no
+formula and picks none of two files with one rule name: it stops and says why.
+
+The record names the commit, the script, every rule file read (sha256) and the
+*stops*: rules outside the series with an old amount in their own text.
+`tools/dated_rule_stops.py` can end those with the old year; the build doesn't
+call it yet.
+
+`tests/test_program_years_guard.py` runs the script again for each pull request
+that changes a program file, a record or the series file, and refuses it if one
+byte differs. A later change to a rule file doesn't need a new run, unless the
+result would be wrong: the join no longer fits, or a rule has a new copy of an
+old amount.
+
 ## Check the January 2026 Colorado SNAP direct output
 
 Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
