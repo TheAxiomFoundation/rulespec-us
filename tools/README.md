@@ -68,20 +68,29 @@ python tools/extend_program_years.py programs/us/fiit/fy-2026.yaml \
 ```
 
 It reads a commit of main and writes the series entry for each `--join`, the
-program file with the later files at the end of its list, and a record beside it
-(`fy-2026.years.json`). The same commit gives the same bytes. It writes no
-formula and picks none of two files with one rule name: it stops and says why.
+program file with the later files at the end of its list, and a record,
+`.axiom/program-years/us/fiit/fy-2026.json`. The same commit and arguments give
+the same bytes. It writes no formula and picks none of two files with one rule
+name: it says why and writes nothing. It also writes nothing until somebody has
+named the issue for each new amount that is printed in a later file and that no
+rule reads, with `--unread ISSUE RULE...`.
 
-The record names the commit, the script, every rule file read (sha256) and the
-*stops*: rules outside the series with an old amount in their own text.
-`tools/dated_rule_stops.py` can end those with the old year; the build doesn't
-call it yet.
+The record names the commit, the script, every rule file read (sha256), those
+issues and the *stops*: rules outside the series that would go on with an amount
+of the old year. `tools/dated_rule_stops.py` can end them with that year; the
+build doesn't call it yet, and until it does no record with a stop is accepted.
 
 `tests/test_program_years_guard.py` runs the script again for each pull request
 that changes a program file, a record or the series file, and refuses it if one
-byte differs. A later change to a rule file doesn't need a new run, unless the
-result would be wrong: the join no longer fits, or a rule has a new copy of an
-old amount.
+byte differs. It accepts one other change: back to the files that the script
+started from.
+
+Each record must also fit the rule files of today. If a change to a rule file or
+to the series would add a later file, a stop or an unread amount to a program,
+it brings the new record along: commit the change, run the script for the program
+with `--main HEAD`, and commit what it writes.
+
+A series has two periods so far. For a third one the script needs a further step.
 
 ## Check the January 2026 Colorado SNAP direct output
 

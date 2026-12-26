@@ -15,25 +15,37 @@ give the same bytes. It writes up to three files:
 * the program file: every module of the later periods of each series that the
   program reaches, through its imports too, at the end of the list for their
   jurisdiction, with one comment above them;
-* the record beside it, ``fy-2026.years.json``: the commit, the added modules,
-  the stops (dated_rule_stops.py), and the digests of this script, of every rule
-  file that the program reaches and of the series entries that it uses.
+* the record, ``.axiom/program-years/us/fiit/fy-2026.json``: the commit, the added
+  modules, the stops (dated_rule_stops.py), the new amounts that no rule reads,
+  and the digests of this script, of every rule file that the program reaches and
+  of the series entries that it uses.
 
 It never writes a formula, never renames a result and never picks one of two
 files that define the same name. Where it would have to, it stops and says why;
 the refusals of dated_rule_join.py are among them.
 
-``problems`` is the guard, which tests/test_program_years_guard.py runs. For
+It also stops at a new amount that is printed in a later file and that no rule
+reads: the program would come out without it, and maybe with an old one. The
+script doesn't know which rule should read it. Somebody has to look, and name the
+issue that covers it:
+
+    --unread rulespec-us#1394 \\
+        us:policies/usda/fns/snap-fy2027-cola/page-5#snap_minimum_allotment_48_states_dc
+
+``findings`` is the guard, which tests/test_program_years_guard.py runs, with the
+copy of this script that the base has. It has two parts. ``problems``: for
 every program file, record or series entry that a change touches, it runs the
 script again at the commit that the record names, and refuses the change if one
 byte differs. So whatever the base has is still there, unless the script itself
-writes something else.
+writes something else. The one other change that passes is back to the files that
+the script started from.
 
-A later change to a rule file doesn't undo that. ``outdated`` runs the script
-again on the files of today for each record whose digests moved, and only what
-comes out counts: the join must still fit and no copied old amount may be new.
-The digests say which files moved. A stop that finds nothing any more is fine,
-because that is how the repair of a rule file ends it.
+``outdated`` asks for every record whether the script would write more with the
+files of today: a later file, a stop, or an amount that no rule reads. A change to
+a rule file that brings one of these needs a new record in the same change. Commit
+the rule file, run the script with ``--main HEAD``, and commit what it writes. A
+stop that finds nothing any more is fine, because that is how the repair of a
+rule file ends it.
 """
 
 from __future__ import annotations
@@ -41,17 +53,21 @@ from __future__ import annotations
 import argparse
 import bisect
 import datetime as dt
+import functools
 import hashlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import textwrap
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -65,11 +81,27 @@ import provision_rooted_check as base_tool  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 SERIES = join_tool.SERIES_PATH.as_posix()
 MANIFESTS = PurePosixPath(".axiom/encoding-manifests")
-# What decides the bytes. A change may not touch one of these and a program.
-SCRIPT = ("extend_program_years.py", "dated_rule_stops.py", "dated_rule_join.py")
-GUARD = "tests/test_program_years_guard.py"
+# What decides the bytes.
+SCRIPT = (
+    "tools/extend_program_years.py",
+    "tools/dated_rule_stops.py",
+    "tools/dated_rule_join.py",
+    "tools/build_program_artifacts.py",
+)
+# A change may not touch one of these, or a conftest.py, and a program.
+OWN = (
+    *SCRIPT,
+    "tools/provision_rooted_check.py",
+    "tests/test_program_years_guard.py",
+    "tests/test_extend_program_years.py",
+    ".github/workflows/repository-checks.yml",
+    ".axiom/workflow-toolchain.toml",
+)
+# An amount for another place isn't one that a State's program should read.
+PLACES = {"alaska": "us-ak", "guam": "us-gu", "hawaii": "us-hi", "virgin_islands": "us-vi"}
 GIT = ("git", "--no-replace-objects")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_ISSUE = re.compile(r"[a-z0-9][a-z0-9.-]*#[1-9][0-9]*")
 _DAY = dt.timedelta(days=1)
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
@@ -88,6 +120,33 @@ def git(root: Path, *args: str) -> str:
     return ran.stdout
 
 
+@functools.lru_cache(maxsize=None)
+def _reader(root: Path) -> subprocess.Popen:
+    """One Git process that answers every question for a file of a commit."""
+    command = [*GIT, "-C", str(root), "cat-file", "--batch"]
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+
+def _blob(root: Path, name: str) -> str | None:
+    """The content of ``commit:path``; None if there is no such file."""
+    if "\n" in name:  # It would be two questions.
+        raise YearsError(f"{name!r} has a line break")
+    reader = _reader(root)
+    reader.stdin.write(f"{name}\n".encode())
+    reader.stdin.flush()
+    answer = reader.stdout.readline().decode()
+    if answer == f"{name} missing\n":
+        return None
+    if len(answer.split()) != 3:
+        raise YearsError(f"git cat-file gave no file for {name}: {answer.strip() or 'no answer'}")
+    kind, size = answer.split()[1:]
+    content = reader.stdout.read(int(size))
+    reader.stdout.read(1)
+    if kind != "blob":
+        raise YearsError(f"{name} isn't a file")
+    return content.decode()
+
+
 class Commit:
     """The files of one commit."""
 
@@ -97,17 +156,12 @@ class Commit:
 
     def text(self, path: str) -> str | None:
         if path not in self.read:
-            ran = subprocess.run(
-                [*GIT, "-C", str(self.root), "cat-file", "blob", f"{self.sha}:{path}"],
-                capture_output=True,
-            )
-            self.read[path] = None if ran.returncode else ran.stdout.decode()
+            self.read[path] = _blob(self.root, f"{self.sha}:{path}")
         return self.read[path]
 
-    def beside(self, path: str) -> list[str]:
-        """The files in the folder of ``path``."""
-        folder = PurePosixPath(path).parent.as_posix()
-        listed = git(self.root, "ls-tree", "-z", "--name-only", self.sha, f"{folder}/")
+    def under(self, folder: str) -> list[str]:
+        """Every file in ``folder`` and below."""
+        listed = git(self.root, "ls-tree", "-r", "-z", "--name-only", self.sha, f"{folder}/")
         return [name for name in listed.split("\0") if name]
 
 
@@ -121,9 +175,9 @@ class Folder:
         file = self.root / path
         return file.read_bytes().decode() if file.is_file() else None
 
-    def beside(self, path: str) -> list[str]:
-        folder = (self.root / path).parent
-        return sorted(file.relative_to(self.root).as_posix() for file in folder.iterdir())
+    def under(self, folder: str) -> list[str]:
+        files = (file for file in (self.root / folder).rglob("*") if file.is_file())
+        return sorted(file.relative_to(self.root).as_posix() for file in files)
 
 
 Tree = Commit | Folder
@@ -217,8 +271,7 @@ def _carried(
                     f"{module}#{name} has no later version and holds an amount, so it can't be "
                     "carried forward"
                 )
-            text = stop_tool._NOT_AMOUNTS.sub(" ", str(version["formula"]))
-            words |= set(re.findall(r"[A-Za-z_]\w*", text))
+            words |= stop_tool.names_in(version["formula"])
         reads[name] = sorted(words & (joined | set(names)) - {name})
     dated = set(joined)
     while more := {name for name in names if name not in dated and dated & set(reads[name])}:
@@ -253,29 +306,32 @@ def _agency(module: str) -> str:
     return match[1]
 
 
-def _same_names_beside(tree: Tree, module: str, names: set[str]) -> None:
-    """Refuse a file with a neighbour that defines one of the names too."""
+def _refuse_a_second_file(
+    tree: Tree, module: str, names: set[str], first: dt.date, last: dt.date
+) -> None:
+    """Refuse if another file of the agency has one of the names from the same days on."""
     own = module_path(module)
-    for path in tree.beside(own):
-        if path == own or not path.endswith(".yaml") or path.endswith(".test.yaml"):
+    for path in tree.under(f"us/policies/{_agency(module)}"):
+        text = "" if path.endswith(".test.yaml") or not path.endswith(".yaml") else tree.text(path)
+        if path == own or not any(name in text for name in names):
             continue
-        payload = yaml.load(tree.text(path) or "", Loader=_LOADER)
-        both = names & {rule.get("name") for rule in (payload or {}).get("rules") or ()}
-        if both:
-            raise YearsError(f"{sorted(both)[0]} is in {own} and in {path}; the script picks none")
+        for at, rule in stop_tool.rules_of(path, yaml.load(text, Loader=_LOADER) or {}):
+            for version in rule.get("versions") or () if rule["name"] in names else ():
+                if first <= join_tool._date(version.get("effective_from"), at) <= last:
+                    raise YearsError(f"{rule['name']} is in {own} and in {path}; the script picks none")
 
 
 def series_entry(old: str, new: str, tree: Tree, modules: Mapping[str, Mapping]) -> dict[str, Any]:
     """The series of two files whose rules have the same names and follow each other."""
     require_signed(tree, new)
+    if _agency(old) != _agency(new):
+        raise YearsError(f"{old} and {new} are from two agencies")
     rules = [
         {rule["name"]: rule for rule in join_tool._rules(modules[module])} for module in (old, new)
     ]
     joined = {name for name in rules[0] if name in rules[1]}
     if not joined:
         raise YearsError(f"{old} and {new} have no rule name in common")
-    for module in (old, new):
-        _same_names_beside(tree, module, joined)
     before, stated = _one_period(sorted(joined), rules[0], old)
     start, end = _one_period(sorted(joined), rules[1], new)
     if end is None:
@@ -284,6 +340,8 @@ def series_entry(old: str, new: str, tree: Tree, modules: Mapping[str, Mapping])
         raise YearsError(f"{before} and {start} to {end} aren't two years that follow each other")
     if stated not in (None, start - _DAY):
         raise YearsError(f"{old} ends on {stated}, and {new} starts on {start}")
+    _refuse_a_second_file(tree, old, joined, before, start - _DAY)
+    _refuse_a_second_file(tree, new, joined, start, end)
     carried = _carried([name for name in rules[0] if name not in joined], joined, rules[0], old)
     entry = {
         "id": f"{_agency(old)}-{old.rsplit('/', 1)[1]}",
@@ -319,7 +377,11 @@ def with_series(text: str, pairs: Iterable[tuple[str, str]], tree: Tree) -> str:
         place = bisect.bisect_left([other["id"] for other in entries], entry["id"])
         entries.insert(place, entry)
     join_tool.parse_series(document)  # Refuses an id or a module that is there twice.
-    return json.dumps(document, indent=2) + "\n"
+    return _json(document)
+
+
+def _json(content: Any) -> str:
+    return json.dumps(content, indent=2) + "\n"
 
 
 # --- the program's list -----------------------------------------------------
@@ -433,20 +495,105 @@ class _Source:
         return self.text or ""
 
 
-def _reach(
-    payload: Mapping, all_series: Sequence[join_tool.Series], modules: Modules
-) -> tuple[tuple[str, ...], tuple[stop_tool.Stop, ...]]:
-    """The modules and the stops of a program, once the join accepts it."""
+def _names_read(rule: Mapping) -> set[str]:
+    return set().union(*(stop_tool.names_in(v.get("formula")) for v in rule.get("versions") or ()))
+
+
+def _printed(rule: Mapping) -> dict[Any, Decimal]:
+    """The amounts that the last version states, or has in a formula; no counts and no codes."""
+    version = rule["versions"][-1]
+    if rule.get("dtype") in stop_tool.WHOLE:
+        return {}
+    stated = stop_tool.stated_amounts(rule, version)
+    held = dict(enumerate(n for n in stop_tool.held_amounts(rule, version) if n >= stop_tool.LARGE))
+    return {row: amount for row, amount in (stated or held).items() if amount}
+
+
+def _unread(
+    payload: Mapping,
+    all_series: Iterable[join_tool.Series],
+    scope: frozenset[str],
+    modules: Mapping[str, Mapping],
+) -> dict[str, str | None]:
+    """Each later rule with a new amount that nothing reads -> why that is right.
+
+    None where there is no tested reason. Read is what the program file names, or
+    a rule outside the yearly files, or a yearly rule that is read itself. An amount
+    is new unless the rule before it, with the same name, has the same.
+    """
+    yearly: dict[str, list[Mapping]] = {}  # name -> the rule in each period
+    later: list[tuple[str, Mapping, Mapping | None]] = []  # with the rule before it
+    members: set[str] = set()
+    for series in all_series:
+        used = [period for period in series.periods if period.modules[0] in scope]
+        for period in used:
+            members |= set(period.modules)
+            for module in period.modules:
+                for at, rule in stop_tool.rules_of(module, modules[module]):
+                    known = yearly.setdefault(rule["name"], [])
+                    if period is not used[0]:
+                        later.append((at, rule, known[-1] if known else None))
+                    known.append(rule)
+    program = {key: value for key, value in payload.items() if key != "scope"}
+    pending = set(re.findall(r"[A-Za-z_]\w*", json.dumps(program, default=str)))
+    for module in scope - members:
+        for rule in modules[module].get("rules") or ():
+            pending |= _names_read(rule)
+    read: set[str] = set()
+    while pending := (pending & yearly.keys()) - read:
+        read |= pending
+        pending = set().union(*(_names_read(rule) for name in pending for rule in yearly[name]))
+    found: dict[str, str | None] = {}
+    for at, rule, before in later:
+        amounts = _printed(rule)
+        if rule["name"] in read or not amounts or (before and _printed(before) == amounts):
+            continue
+        page = at.split("#")[0]
+        same = [
+            other["name"]
+            for where, other, _ in later
+            if where.split("#")[0] == page
+            and other["name"] in read
+            and set(amounts.values()) <= set(_printed(other).values())
+        ]
+        if same and len(set(amounts.values())) > 1:
+            found[at] = f"{min(same)} has the same amounts and is read."
+        else:
+            found[at] = _for_another_place(rule["name"], payload["program"].split("/")[0])
+    return dict(sorted(found.items()))
+
+
+def _for_another_place(name: str, jurisdiction: str) -> str | None:
+    named = {code for place, code in PLACES.items() if f"_{place}_" in f"_{name}_"}
+    if "-" not in jurisdiction or not named or jurisdiction in named or "48_states" in name:
+        return None
+    return f"It is for {', '.join(sorted(named))}, and the program is for {jurisdiction}."
+
+
+class _Result(NamedTuple):
+    scope: tuple[str, ...]
+    stops: list[dict[str, Any]]
+    unread: dict[str, str | None]
+
+
+def _result(
+    payload: Mapping,
+    all_series: Sequence[join_tool.Series],
+    modules: Modules,
+    recorded: Iterable[Mapping[str, Any]],
+) -> _Result:
+    """What the program reaches, stops and leaves unread, once the join accepts it."""
     scope = join_tool.import_closure(program_roots(payload), modules)
     join = join_tool.join_dated_rules(all_series, scope, modules)
-    stops = stop_tool.find_stops(join, all_series, scope, modules)
-    for target in sorted({*(join.payloads if join else ()), *(s.rule.split("#")[0] for s in stops)}):
+    if not join:
+        return _Result(scope, [], {})
+    stops = stop_tool.find_stops(join, all_series, scope, modules, recorded)
+    for target in sorted({*join.payloads, *(stop.rule.split("#")[0] for stop in stops)}):
         join_tool.refuse_scalars_a_rewrite_changes(_Source(modules.tree, target))
-    if join:
-        changing = stop_tool.changing_amounts(join, all_series)
-        if both := sorted(_amounts_in_program(payload) & changing):
-            raise YearsError(f"the program file itself has an amount that changes: {both[0]}")
-    return scope, stops
+    if both := sorted(_amounts_in_program(payload) & stop_tool.changing_amounts(join, all_series)):
+        raise YearsError(f"the program file itself has an amount that changes: {both[0]}")
+    unread = _unread(payload, all_series, frozenset(scope), modules)
+    return _Result(scope, [stop.as_json() for stop in stops], unread)
 
 
 def _sha256(content: bytes) -> str:
@@ -457,9 +604,7 @@ def _inputs(tree: Tree, scope: Iterable[str], series_text: str) -> dict[str, Any
     """The digests of what decided the result: script, rule files, series entries."""
     reached = set(scope)
     return {
-        "script": {
-            f"tools/{name}": _sha256(Path(__file__).with_name(name).read_bytes()) for name in SCRIPT
-        },
+        "script": {name: _sha256((ROOT / name).read_bytes()) for name in SCRIPT},
         "files": {
             module_path(target): _sha256(tree.text(module_path(target)).encode())
             for target in sorted(reached)
@@ -472,15 +617,53 @@ def _inputs(tree: Tree, scope: Iterable[str], series_text: str) -> dict[str, Any
     }
 
 
+def _issues(record: str | None) -> dict[str, str]:
+    """Rule -> the issue that a record names for its unread amount."""
+    unread = json.loads(record)["unread"] if record else ()
+    return {entry["rule"]: entry["issue"] for entry in unread if "issue" in entry}
+
+
+def _acknowledged(
+    unread: Mapping[str, str | None], issues: Mapping[str, str], modules: Mapping[str, Mapping]
+) -> list[dict[str, str]]:
+    """The unread amounts, each with a tested reason or an issue. One without is refused."""
+    entries, open_ones = [], []
+    for at, reason in unread.items():
+        if reason:
+            entries.append({"rule": at, "reason": reason})
+        elif at in issues:
+            if not isinstance(issues[at], str) or not _ISSUE.fullmatch(issues[at]):
+                raise YearsError(f"{issues[at]!r} for {at} isn't an issue, such as rulespec-us#1394")
+            entries.append({"rule": at, "issue": issues[at]})
+        else:
+            module, name = at.split("#")
+            (rule,) = [r for a, r in stop_tool.rules_of(module, modules[module]) if r["name"] == name]
+            open_ones.append(f"{at} ({', '.join(map(str, _printed(rule).values()))})")
+    if open_ones:
+        raise YearsError(
+            "no rule reads these new amounts. Name the issue that covers each, with --unread ISSUE "
+            f"RULE: {'; '.join(open_ones)}"
+        )
+    return entries
+
+
 def extended(
-    spec: str, text: str, record: str | None, series_text: str, tree: Tree, commit: str
+    spec: str,
+    text: str,
+    record: str | None,
+    series_text: str,
+    tree: Tree,
+    commit: str,
+    issues: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The program file and its record; empty when there is nothing to add.
 
-    ``text`` and ``record`` are the program file and its record before.
+    ``text`` and ``record`` are the program file and its record before. ``issues``
+    names the issue for a new amount that no rule reads; the record keeps them.
     """
     all_series = join_tool.parse_series(json.loads(series_text))
     modules = Modules(tree)
+    earlier = json.loads(record) if record else {"added": [], "stops": [], "unread": []}
     additions: dict[str, str] = {}  # module -> the comment above it
     payload = yaml.safe_load(text)
     roots = program_roots(payload)
@@ -494,23 +677,20 @@ def extended(
     result = text
     if additions:
         result = _with_modules(text, payload["program"], [(c, m) for m, c in additions.items()])
-    scope, stops = _reach(yaml.safe_load(result), all_series, modules)
-    stated = [stop.as_json() for stop in stops]
-    if not additions and stated == (json.loads(record)["stops"] if record else []):
+    scope, stops, unread = _result(yaml.safe_load(result), all_series, modules, earlier["stops"])
+    named = _acknowledged(unread, {**_issues(record), **(issues or {})}, modules)
+    if not additions and (stops, named) == (earlier["stops"], earlier["unread"]):
         return {}
     content = {
         "format": stop_tool.RECORD_FORMAT,
         "program": spec,
-        "main": commit,
-        "added": list(additions),
-        "stops": stated,
+        "commit": commit,
+        "added": [*earlier["added"], *additions],
+        "stops": stops,
+        "unread": named,
         **_inputs(tree, scope, series_text),
     }
-    return {spec: result, record_name(spec): json.dumps(content, indent=2) + "\n"}
-
-
-def record_name(spec: str) -> str:
-    return stop_tool.record_path(Path(spec)).as_posix()
+    return {spec: result, stop_tool.record_name(spec): _json(content)}
 
 
 # --- the guard --------------------------------------------------------------
@@ -519,10 +699,13 @@ def record_name(spec: str) -> str:
 def _same(path: str, written: str | None, found: str | None) -> list[str]:
     if written == found:
         return []
-    if written is None or found is None:
-        return [f"{path}: {'the script writes it, the change lacks it' if written else 'the script writes no such change'}"]
+    if found is None:
+        return [f"{path}: the script writes it, and the change lacks it"]
+    if written is None:
+        return [f"{path}: the script writes no such change"]
     ours, theirs = written.split("\n"), found.split("\n")
-    line = next((i for i, pair in enumerate(zip(ours, theirs)) if pair[0] != pair[1]), min(len(ours), len(theirs)))
+    both = enumerate(zip(ours, theirs))
+    line = next((i for i, (a, b) in both if a != b), min(len(ours), len(theirs)))
     shown = [(lines + ["(end of file)"])[line].strip()[:120] for lines in (ours, theirs)]
     return [f"{path}, line {line + 1}: the script writes {shown[0]!r}, the change has {shown[1]!r}"]
 
@@ -576,7 +759,7 @@ def changes_to_check(root: Path, env: Mapping[str, str]) -> tuple[list[tuple[str
 
 
 def changed_paths(root: Path, base: str, head: Tree) -> list[str]:
-    watched = ("programs", SERIES, *(f"tools/{name}" for name in SCRIPT), GUARD)
+    watched = ("programs", stop_tool.RECORDS, SERIES, *OWN, ":(glob)**/conftest.py")
     to = [head.sha] if isinstance(head, Commit) else []
     listed = git(root, "diff", "--name-only", "-z", "--no-renames", base, *to, "--", *watched)
     if isinstance(head, Folder):
@@ -591,80 +774,156 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
     of the change isn't judged here.
     """
     changed = set(changed_paths(root, base, head))
-    specs = {
-        path.removesuffix(stop_tool.RECORD_SUFFIX) + ".yaml"
-        if path.endswith(stop_tool.RECORD_SUFFIX)
-        else path
-        for path in changed
-        if path.startswith("programs/") and path.endswith((".yaml", ".yml", stop_tool.RECORD_SUFFIX))
-    }
+    records = PurePosixPath(stop_tool.RECORDS)
+    specs = {path for path in changed if path.startswith("programs/") and path.endswith((".yaml", ".yml"))}
+    for path in map(PurePosixPath, changed):
+        if path.is_relative_to(records):
+            specs.add(("programs" / path.relative_to(records)).with_suffix(".yaml").as_posix())
     if not specs and SERIES not in changed:
         return []
-    own = sorted(changed & {*(f"tools/{name}" for name in SCRIPT), GUARD})
-    if own:
+    if own := sorted(path for path in changed if path in OWN or path.endswith("conftest.py")):
         return [f"{own[0]} changes together with a program file or the series; make two changes of it"]
+    before = Commit(root, base)
     found: list[str] = []
     try:
+        back = {spec: source for spec in sorted(specs) if (source := _taken_back(before, head, spec))}
         series_text = head.text(SERIES) or ""
         if SERIES in changed:
-            old = Commit(root, base).text(SERIES) or ""
-            found += _same(SERIES, with_series(old, _pairs(old, series_text), head), series_text)
+            found += _series_problems(before, head, back)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         return [f"{SERIES}: {error}"]
-    for spec in sorted(specs):
+    for spec in sorted(specs - back.keys()):
         try:
-            found += _program_problems(root, base, head, spec, series_text)
+            found += _program_problems(before, head, spec, series_text)
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             found.append(f"{spec}: {error}")
     return found
 
 
-def _program_problems(root: Path, base: str, head: Tree, spec: str, series_text: str) -> list[str]:
-    before = Commit(root, base)
-    old, new, name = before.text(spec), head.text(spec), record_name(spec)
+def findings(root: Path, base: str, head: Tree) -> list[str]:
+    """What the guard has against a change: ``problems``, and each record that doesn't fit."""
+    records = [path for path in head.under(stop_tool.RECORDS) if path.endswith(".json")]
+    return list(dict.fromkeys([*problems(root, base, head), *outdated(head, records)]))
+
+
+def findings_by_base(root: Path, base: str, head: Tree) -> list[str]:
+    """``findings``, asked of the script that ``base`` has; of this one if it has none."""
+    if Commit(root, base).text(SCRIPT[0]) is None:
+        return findings(root, base, head)
+    with tempfile.TemporaryDirectory() as folder:
+        packed = subprocess.run([*GIT, "-C", str(root), "archive", base, "tools"], capture_output=True)
+        if packed.returncode:
+            raise YearsError(f"git archive: {packed.stderr.decode().strip()}")
+        with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as archive:
+            archive.extractall(folder, filter="data")
+        command = [sys.executable, str(Path(folder) / SCRIPT[0]), "--root", str(root), "--check", base]
+        command += [head.sha] if isinstance(head, Commit) else []
+        ran = subprocess.run(command, capture_output=True, text=True)
+    if ran.returncode:
+        raise YearsError(f"the script at {base} failed: {ran.stderr.strip()}")
+    return json.loads(ran.stdout)
+
+
+def _taken_back(before: Commit, head: Tree, spec: str) -> Commit | None:
+    """The commit that the script started from, if the change goes back to its files."""
+    files = (spec, stop_tool.record_name(spec))
+    record = before.text(files[1])
+    if record is None or [before.text(file) for file in files] == [head.text(file) for file in files]:
+        return None
+    source = Commit(before.root, json.loads(record)["commit"])
+    if source.text(spec) is None:  # The commit isn't here, so nothing shows what it had.
+        return None
+    return source if [source.text(file) for file in files] == [head.text(file) for file in files] else None
+
+
+def _series_problems(before: Commit, head: Tree, back: Mapping[str, Commit]) -> list[str]:
+    """New entries must be the script's. One may go with the programs that it was made for."""
+    old, new = before.text(SERIES) or "", head.text(SERIES) or ""
+    gone = set()
+    for spec, source in back.items():
+        known = {entry["id"] for entry in json.loads(source.text(SERIES) or "")["series"]}
+        gone |= json.loads(before.text(stop_tool.record_name(spec)) or "")["series"].keys() - known
+    gone -= {entry["id"] for entry in json.loads(new)["series"]}
+    document = json.loads(old)
+    if gone:
+        document["series"] = [entry for entry in document["series"] if entry["id"] not in gone]
+        old = _json(document)
+    return _same(SERIES, with_series(old, _pairs(old, new), head), new)
+
+
+def _program_problems(before: Commit, head: Tree, spec: str, series_text: str) -> list[str]:
+    root, name = before.root, stop_tool.record_name(spec)
+    old, new, record = before.text(spec), head.text(spec), head.text(name)
     if old is None or new is None:
-        return [f"{spec}: the script neither {'makes' if old is None else 'removes'} a program file"]
-    record = head.text(name)
+        return [f"{spec}: the script {'makes no new' if old is None else 'removes no'} program file"]
     if record is None:
         return [f"{spec}: no record {name}; tools/extend_program_years.py writes it"]
-    commit = json.loads(record)["main"]
+    commit = json.loads(record)["commit"]
     if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
-        return [f"{name}: main isn't a commit id"]
-    try:
-        git(root, "merge-base", "--is-ancestor", commit, base)
-    except YearsError:
-        return [f"{name}: {commit} isn't a commit of main before this change"]
+        return [f"{name}: it names no commit id"]
+    of_main = commit in git(root, "rev-list", "--first-parent", before.sha).split()
+    if not of_main:
+        try:
+            git(root, "merge-base", "--is-ancestor", commit, getattr(head, "sha", "HEAD"))
+        except YearsError:
+            return [f"{name}: {commit} is neither a commit of main nor one of this change"]
     source = Commit(root, commit)
     if (source.text(spec), source.text(name)) != (old, before.text(name)):
         return [f"{spec}: main has another version than {commit} has; run the script again"]
-    written = extended(spec, old, source.text(name), series_text, source, commit)
-    return _same(spec, written.get(spec, old), new) + _same(
+    written = extended(spec, old, source.text(name), series_text, source, commit, _issues(record))
+    found = _same(spec, written.get(spec, old), new) + _same(
         name, written.get(name, source.text(name)), record
     )
+    if found:
+        return found
+    if not of_main:
+        # A branch may have had other rule files in between. Each one that the
+        # script read must be main's, or the one that the change ends with.
+        left = git(root, "merge-base", commit, before.sha).strip()
+        main = before if left == commit else Commit(root, left)
+        for path in json.loads(record)["files"]:
+            if source.text(path) not in (head.text(path), main.text(path)):
+                return [f"{name}: {path} at {commit} is neither main's nor the one of this change"]
+    if json.loads(record)["stops"] and "dated_rule_stops.end_rules(" not in (head.text(SCRIPT[-1]) or ""):
+        return [f"{name}: the build doesn't end rules yet ({SCRIPT[-1]}), so a stop would do nothing"]
+    return outdated(head, [name])
 
 
 def outdated(tree: Tree, records: Iterable[str]) -> list[str]:
-    """Records whose program would come out wrong with the rule files of ``tree``."""
+    """What the script would write more for these programs with the files of ``tree``."""
     series_text = tree.text(SERIES) or ""
     all_series = join_tool.parse_series(json.loads(series_text))
     modules = Modules(tree)
     found = []
     for path in records:
-        record = json.loads(tree.text(path) or "")
+        now: dict[str, Any] = {"files": {}}
         try:
+            record = json.loads(tree.text(path) or "")
             payload = yaml.safe_load(tree.text(record["program"]) or "")
             scope = join_tool.import_closure(program_roots(payload), modules)
             now = _inputs(tree, scope, series_text)
             if all(record[part] == now[part] for part in now):
                 continue
-            _, stops = _reach(payload, all_series, modules)
-            named = {stop["rule"] for stop in record["stops"]}
-            wrong = [f"{stop.rule}: {stop.reason}" for stop in stops if stop.rule not in named]
+            wrong = [f"the series {id} is gone" for id in sorted(record["series"].keys() - now["series"].keys())]
+            wrong += [f"{module} is missing" for _, module in _later_modules(all_series, frozenset(scope))]
+            if not wrong:
+                _, stops, unread = _result(payload, all_series, modules, record["stops"])
+                stopped = {stop["rule"] for stop in record["stops"]}
+                wrong += [f"{s['rule']}: {s['reason']}" for s in stops if s["rule"] not in stopped]
+                wrong += [
+                    f"{at} is a new amount that no rule reads, and no issue is named for it"
+                    for at in sorted({at for at, why in unread.items() if not why} - _issues(tree.text(path)).keys())
+                ]
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             wrong = [str(error)]
-            now = {"files": {}}
+            record = {"files": {}, **(record if isinstance(record, dict) else {})}
         moved = sorted(p for p, digest in now["files"].items() if record["files"].get(p) != digest)
-        found += [f"{path}: {reason} (moved since: {', '.join(moved) or 'unknown'})" for reason in wrong]
+        found += [
+            f"{path}: {reason} (changed since the record: {', '.join(moved) or 'unknown'}). Commit the "
+            "change, run tools/extend_program_years.py for the program with --main HEAD, and commit "
+            "what it writes."
+            for reason in wrong
+        ]
     return found
 
 
@@ -672,18 +931,28 @@ def outdated(tree: Tree, records: Iterable[str]) -> list[str]:
 
 
 def written_files(
-    tree: Tree, commit: str, specs: Sequence[str], pairs: Sequence[tuple[str, str]]
+    tree: Tree,
+    commit: str,
+    specs: Sequence[str],
+    pairs: Sequence[tuple[str, str]],
+    issues: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Every file that the script writes for these arguments: path -> text."""
     written = {}
     series_text = tree.text(SERIES) or ""
     if pairs:
         written[SERIES] = series_text = with_series(series_text, pairs, tree)
+    needless = dict(issues or {})
     for spec in specs:
-        text = tree.text(spec)
+        text, record = tree.text(spec), tree.text(stop_tool.record_name(spec))
         if text is None:
             raise YearsError(f"{commit} has no {spec}")
-        written |= extended(spec, text, tree.text(record_name(spec)), series_text, tree, commit)
+        result = extended(spec, text, record, series_text, tree, commit, issues)
+        for rule in _issues(result.get(stop_tool.record_name(spec), record)):
+            needless.pop(rule, None)
+        written |= result
+    if needless:
+        raise YearsError(f"{next(iter(needless))} needs no issue: it isn't a new amount that no rule reads")
     return written
 
 
@@ -691,14 +960,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("specs", nargs="*", help="program files, for example programs/us/fiit/fy-2026.yaml")
     parser.add_argument("--join", nargs=2, action="append", default=[], metavar=("OLD", "NEW"))
+    parser.add_argument(
+        "--unread",
+        nargs="+",
+        action="append",
+        default=[],
+        metavar=("ISSUE", "RULE"),
+        help="the issue that covers new amounts that no rule reads, for example rulespec-us#1394",
+    )
     parser.add_argument("--main", default="origin/main", help="the commit of main to read")
+    parser.add_argument(
+        "--check",
+        nargs="+",
+        metavar=("BASE", "HEAD"),
+        help="write nothing; print what the guard has against the change from BASE to HEAD (default: "
+        "the working files) as a JSON list",
+    )
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--out", type=Path, help="where to write (default: --root)")
     args = parser.parse_args(argv)
+    if args.check:
+        base, *head = args.check
+        print(json.dumps(findings(args.root, base, Commit(args.root, *head) if head else Folder(args.root))))
+        return 0
     try:
         commit = git(args.root, "rev-parse", "--verify", f"{args.main}^{{commit}}").strip()
         pairs = [tuple(pair) for pair in args.join]
-        written = written_files(Commit(args.root, commit), commit, args.specs, pairs)
+        issues = {rule: issue for issue, *rules in args.unread for rule in rules}
+        written = written_files(Commit(args.root, commit), commit, args.specs, pairs, issues)
     except (ValueError, yaml.YAMLError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -707,12 +996,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(text.encode())
         print(f"wrote {path}")
-        if path.endswith(stop_tool.RECORD_SUFFIX):
+        if path.startswith(stop_tool.RECORDS):
             record = json.loads(text)
             for module in record["added"]:
                 print(f"  added {module}")
             for stop in record["stops"]:
                 print(f"  stops {stop['rule']} on {stop['last_day']}: {stop['reason']}")
+            for rule, issue in _issues(text).items():
+                print(f"  no rule reads {rule}: {issue}")
+            print(f"  {sum('reason' in entry for entry in record['unread'])} more, each with a tested reason")
     if not written:
         print("nothing to add")
     return 0

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -24,8 +25,10 @@ import extend_program_years as years  # noqa: E402
 
 OLD, NEW = "us:policies/irs/doc-2026/credit", "us:policies/irs/doc-2027/credit"
 READER, COPY = "us:statutes/1/reader", "us:statutes/1/copy"
-SPEC, RECORD = "programs/us/tax/fy-2026.yaml", "programs/us/tax/fy-2026.years.json"
+SPEC, RECORD = "programs/us/tax/fy-2026.yaml", ".axiom/program-years/us/tax/fy-2026.json"
 COMMIT = "c" * 40
+# Nothing in the small program reads the credit itself; the statute has a copy.
+UNREAD = {f"{NEW}#credit_amount": "rulespec-us#7"}
 PROGRAM = """\
 # Tax for 2026
 program: us/tax
@@ -94,10 +97,14 @@ def modules():
             "rules": [
                 rule("credit_in_the_statute", "2200", "2018-01-01"),
                 rule("other_amount", "2500", "2018-01-01"),
-                rule("rows", "credit_in_the_statute * 2 + table[2200]", "2018-01-01", kind="derived"),
+                rule("rows", "credit_in_the_statute * 2 + table[22]", "2018-01-01", kind="derived"),
             ]
         },
     }
+
+
+def manifest(path: str, text: str) -> str:
+    return json.dumps({"applied_files": [{"path": path, "sha256": sha256(text)}]})
 
 
 def module_files(target: str, payload: dict, signed: bool = True) -> dict[str, str]:
@@ -105,8 +112,7 @@ def module_files(target: str, payload: dict, signed: bool = True) -> dict[str, s
     path, text = years.module_path(target), yaml.safe_dump(payload, sort_keys=False)
     if not signed:
         return {path: text}
-    record = {"applied_files": [{"path": path, "sha256": sha256(text)}]}
-    return {path: text, f".axiom/encoding-manifests/{path[:-5]}.json": json.dumps(record)}
+    return {path: text, f".axiom/encoding-manifests/{path[:-5]}.json": manifest(path, text)}
 
 
 def repository() -> dict[str, str]:
@@ -121,14 +127,14 @@ class Files(dict):
 
     text = dict.get
 
-    def beside(self, path: str) -> list[str]:
-        return sorted(name for name in self if Path(name).parent == Path(path).parent)
+    def under(self, folder: str) -> list[str]:
+        return sorted(name for name in self if name.startswith(f"{folder}/"))
 
     def put(self, target: str, payload: dict, **options) -> None:
         self.update(module_files(target, payload, **options))
 
-    def script(self, *specs: str, pairs=((OLD, NEW),)) -> dict[str, str]:
-        written = years.written_files(self, COMMIT, specs, pairs)
+    def script(self, *specs: str, pairs=((OLD, NEW),), unread=UNREAD) -> dict[str, str]:
+        written = years.written_files(self, COMMIT, specs, pairs, unread if specs else {})
         self.update(written)
         return written
 
@@ -194,6 +200,7 @@ def with_rule(payload, *rules):
 
 SHARE = rule("share", "credit_amount * 0.5", kind="derived")
 SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
+FIRST_YEAR = rule("first", "credit_amount if tax_year == 2026 else 0", kind="derived")
 
 
 @pytest.mark.parametrize(
@@ -207,6 +214,7 @@ SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
         (NEW, without(document_2027(), "credit_amount"), "credit_amount has no later version and holds an amount"),
         (OLD, with_rule(document_2026(), SHARE), "share has no later version and holds an amount"),
         (OLD, with_rule(document_2026(), SINGLE), "single has no later version and reads no rule that has one"),
+        (OLD, with_rule(document_2026(), FIRST_YEAR), "first has no later version and holds an amount"),
         (NEW, changed(document_2027(), "credit_amount", effective_to=None), "different periods"),
         (NEW, document("2027-01-01", None, "2300", {1: 510, 2: 700}), "doesn't state the last day"),
         (NEW, document("2028-01-01", "2028-12-31", "2300", {1: 510, 2: 700}), "aren't two years that follow"),
@@ -217,12 +225,26 @@ SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
         # Two files with one name: the script doesn't choose.
         ("us:policies/irs/doc-2027/again", document_2027(), "the script picks none"),
         ("us:policies/irs/doc-2026/again", document_2026(), "the script picks none"),
+        ("us:policies/irs/doc-2027/annex/again", document_2027(), "the script picks none"),
+        ("us:policies/irs/another/again", document_2027(), "the script picks none"),
     ],
 )
 def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, payload, reason) -> None:
     tree.put(target, payload)
     with pytest.raises(ValueError, match=reason):
         tree.script()
+
+
+def test_a_file_for_another_year_has_the_same_names(tree) -> None:
+    tree.put("us:policies/irs/doc-2025/credit", document("2025-01-01", None, "2100", {1: 490, 2: 700}))
+    assert years.SERIES in tree.script()
+
+
+def test_the_two_files_are_from_one_agency(tree) -> None:
+    other = "us:policies/ssa/doc-2027/credit"
+    tree.put(other, document_2027())
+    with pytest.raises(years.YearsError, match="from two agencies"):
+        tree.script(pairs=((OLD, other),))
 
 
 def test_a_file_can_stand_in_one_series_only(tree) -> None:
@@ -261,7 +283,7 @@ def test_a_second_run_adds_nothing(tree) -> None:
 def test_a_program_that_reaches_no_series_is_left_alone(tree) -> None:
     tree.script()
     tree.put(READER, {"rules": [rule("total", "1 + children", kind="derived")]})
-    assert tree.script(SPEC, pairs=()) == {}
+    assert tree.script(SPEC, pairs=(), unread={}) == {}
 
 
 def test_the_record_binds_what_decided_the_result(tree) -> None:
@@ -271,11 +293,14 @@ def test_the_record_binds_what_decided_the_result(tree) -> None:
     assert record == {
         "format": "rulespec-program-years/v1",
         "program": SPEC,
-        "main": COMMIT,
+        "commit": COMMIT,
         "added": [NEW],
+        "unread": [{"rule": f"{NEW}#credit_amount", "issue": "rulespec-us#7"}],
         "script": {
-            f"tools/{name}": hashlib.sha256((ROOT / "tools" / name).read_bytes()).hexdigest()
-            for name in ("extend_program_years.py", "dated_rule_stops.py", "dated_rule_join.py")
+            f"tools/{name}.py": hashlib.sha256((ROOT / "tools" / f"{name}.py").read_bytes()).hexdigest()
+            for name in (
+                "extend_program_years", "dated_rule_stops", "dated_rule_join", "build_program_artifacts"
+            )
         },
         "files": {
             path: sha256(tree[path]) for path in map(years.module_path, (OLD, NEW, COPY, READER))
@@ -286,7 +311,7 @@ def test_the_record_binds_what_decided_the_result(tree) -> None:
         {
             "rule": f"{COPY}#credit_in_the_statute",
             "last_day": "2026-12-31",
-            "series": "irs-credit",
+            "amounts": ["2200"],
             "reason": "Has 2200 in its own text. credit_amount is 2200 until December 31, 2026 and 2300 "
             "after it. Nothing gives this rule the new amount.",
         }
@@ -301,7 +326,13 @@ def test_every_file_of_a_later_period_is_added(tree) -> None:
         tree.put(target, yaml.safe_load((ROOT / years.module_path(target)).read_text()))
     tree.put("us:statutes/7/2012/j", {"rules": []})
     tree.put(READER, {"imports": list(first), "rules": []})
-    listed = yaml.safe_load(tree.script(SPEC, pairs=())[SPEC])["scope"]["federal"]
+    unread = {
+        f"{target}#{item['name']}": "rulespec-us#1394"
+        for target in second
+        for item in yaml.safe_load(tree[years.module_path(target)])["rules"]
+    }
+    written = years.extended(SPEC, PROGRAM, None, tree[years.SERIES], tree, COMMIT, unread)
+    listed = yaml.safe_load(written[SPEC])["scope"]["federal"]
     assert listed == ["statutes/1/reader", "statutes/1/copy", *(m.split(":")[1] for m in second)]
 
 
@@ -335,6 +366,81 @@ def test_a_program_file_that_the_script_cannot_extend_is_refused(tree, program, 
         tree.script(SPEC)
 
 
+def test_a_file_that_the_build_would_change_by_rewriting_it_is_refused(tree) -> None:
+    """The build writes a joined file anew. The engine reads 0600 as 600, and Python as 384."""
+    path = years.module_path(NEW)
+    text = tree[path].replace("2: 700", "2: 0600")
+    assert text != tree[path]
+    tree.script()
+    tree |= {path: text, f".axiom/encoding-manifests/{path[:-5]}.json": manifest(path, text)}
+    with pytest.raises(ValueError, match="0600 can change when the module is rewritten"):
+        tree.script(SPEC, pairs=())
+
+
+# --- a new amount that no rule reads ---------------------------------------------
+
+
+def unread_in(written: dict[str, str]) -> dict[str, str]:
+    entries = json.loads(written[RECORD])["unread"]
+    return {entry["rule"].split("#")[1]: entry.get("issue") or entry["reason"] for entry in entries}
+
+
+def test_the_script_does_not_finish_until_an_issue_covers_an_unread_amount(tree) -> None:
+    with pytest.raises(years.YearsError, match=r"--unread ISSUE RULE: us:.*#credit_amount \(2300\)"):
+        tree.script(SPEC, unread={})
+    assert unread_in(tree.script(SPEC)) == {"credit_amount": "rulespec-us#7"}
+    assert tree.script(SPEC, pairs=(), unread={}) == {}  # The record keeps it.
+
+
+@pytest.mark.parametrize(
+    ("issue", "at", "reason"),
+    [
+        ("yes", f"{NEW}#credit_amount", "'yes' for .* isn't an issue"),
+        ("rulespec-us#0", f"{NEW}#credit_amount", "isn't an issue"),
+        ("rulespec-us#1", f"{NEW}#credit_limits", "credit_limits needs no issue"),  # It is read.
+    ],
+)
+def test_an_issue_is_named_for_an_unread_amount_only(tree, issue, at, reason) -> None:
+    with pytest.raises(years.YearsError, match=reason):
+        tree.script(SPEC, unread={**UNREAD, at: issue})
+
+
+@pytest.mark.parametrize(
+    ("target", "payload"),
+    [
+        (READER, with_rule(modules()[READER], rule("more", "credit_amount * 2", kind="derived"))),
+        (OLD, changed(document_2026(), "credit_limit", formula="credit_limits[1] + credit_amount")),
+        (OLD, changed(document_2026(), "credit_amount", formula="2300")),  # Nothing new.
+    ],
+)
+def test_an_amount_that_is_read_or_not_new_needs_no_issue(tree, target, payload) -> None:
+    tree.put(target, payload)
+    assert unread_in(tree.script(SPEC, unread={})) == {}
+
+
+def test_the_program_file_reads_what_it_names(tree) -> None:
+    tree[SPEC] = PROGRAM.replace("outputs: [credit]", "outputs: [credit_amount]")
+    assert unread_in(tree.script(SPEC, unread={})) == {}
+
+
+def test_a_reason_that_can_be_tested_needs_no_issue(tree) -> None:
+    bounds = rule("bounds", {1: 510, 2: 700}, "2027-01-01", "2027-12-31", indexed_by="row")
+    places = [
+        rule(name, "77", "2027-01-01", "2027-12-31") for name in ("limit_alaska", "limit_48_states_guam")
+    ]
+    tree.put(NEW, with_rule(document_2027(), bounds, *places))
+    issues = {**UNREAD, f"{NEW}#limit_48_states_guam": "rulespec-us#1"}
+    with pytest.raises(years.YearsError, match="limit_alaska"):  # A federal program answers for Alaska too.
+        tree.script(SPEC, unread=issues)
+    tree[SPEC] = PROGRAM.replace("program: us/tax", "program: us-ca/tax").split("\n  state:")[0]
+    assert unread_in(tree.script(SPEC, unread=issues)) == {
+        "credit_amount": "rulespec-us#7",
+        "bounds": "credit_limits has the same amounts and is read.",
+        "limit_alaska": "It is for us-ak, and the program is for us-ca.",
+        "limit_48_states_guam": "rulespec-us#1",
+    }
+
+
 # --- the stop -------------------------------------------------------------------
 
 
@@ -350,9 +456,10 @@ def test_a_program_file_that_the_script_cannot_extend_is_refused(tree, program, 
         (rule("a", "2200", "2018-01-01", "2026-12-31"), False),  # It ends by itself.
         (rule("a", "2200", "2027-01-01"), False),  # It starts with the later year.
         (rule("a", "700", "2018-01-01"), False),  # The amount stays the same.
-        (rule("a", "2200", "2018-01-01", dtype="Count"), False),
-        (rule("a", "table[2200]", "2018-01-01", kind="derived"), False),
-        (rule("a", "code == 2200", "2018-01-01", kind="derived"), False),
+        (rule("a", "2200", "2018-01-01", dtype="Integer"), True),
+        (rule("a", "-2200", "2018-01-01"), True),
+        (rule("a", "code == 2200", "2018-01-01", kind="derived"), True),
+        (rule("a", "2200", "2018-01-01", dtype="Text"), False),
         (rule("a", "children  # 2200", "2018-01-01", kind="derived"), False),
         (rule("a", "child_2200 + 12200 + 2200.5", "2018-01-01", kind="derived"), False),
     ],
@@ -361,6 +468,40 @@ def test_a_copied_amount_that_changes_is_found(tree, statute, stopped) -> None:
     tree.put(COPY, {"rules": [statute]})
     stops = json.loads(tree.script(SPEC)[RECORD])["stops"]
     assert [stop["rule"] for stop in stops] == ([f"{COPY}#a"] if stopped else [])
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("match children:\n    1 => 2200\n    2 => 3000", "match children:\n    1 => 2300\n    2 => 3000"),
+        ("2200", "max(2300, floor)"),
+    ],
+)
+def test_an_amount_in_a_formula_of_the_series_changes_too(tree, old, new) -> None:
+    for target, payload, formula in ((OLD, document_2026(), old), (NEW, document_2027(), new)):
+        tree.put(target, changed(payload, "credit_amount", kind="derived", formula=formula))
+    (stop,) = json.loads(tree.script(SPEC)[RECORD])["stops"]
+    assert stop["rule"] == f"{COPY}#credit_in_the_statute"
+    assert "2200 until December 31, 2026, and something else after it" in stop["reason"]
+
+
+@pytest.mark.parametrize(
+    ("module", "start", "stopped"),
+    [
+        ("us:policies/irs/doc-2026/annex", "2026-01-01", True),
+        ("us:policies/irs/doc-2026/annex", "2025-01-01", False),
+        ("us:statutes/1/annex", "2026-01-01", False),
+    ],
+)
+def test_a_yearly_paper_without_a_series_ends_with_its_year(tree, module, start, stopped) -> None:
+    tree.put(module, {"rules": [rule("limit", "41", start), rule("twice", "limit + limit", start)]})
+    tree.put(READER, with_rule({**modules()[READER], "imports": [OLD, module]}))
+    stops = json.loads(tree.script(SPEC)[RECORD])["stops"]
+    assert [s["reason"] for s in stops if s["rule"] == f"{module}#limit"] == [
+        "A yearly paper gives this amount from January 1, 2026, without an end, and no series declares "
+        "the paper. Nothing gives this rule an amount after December 31, 2026."
+    ] * stopped
+    assert len(stops) == 1 + stopped
 
 
 def built(tree, folder):
@@ -372,13 +513,13 @@ def built(tree, folder):
     series = join_tool.parse_series(json.loads(tree[years.SERIES]))
     payloads = years.Modules(tree)
     scope = join_tool.import_closure(years.program_roots(yaml.safe_load(tree[SPEC])), payloads)
-    return folder / SPEC, join_tool.join_dated_rules(series, scope, payloads), series, scope, payloads
+    return (folder, SPEC), join_tool.join_dated_rules(series, scope, payloads), series, scope, payloads
 
 
 def test_the_build_ends_the_rule_and_names_it_in_the_report(tree, tmp_path) -> None:
     tree.script(SPEC)
     spec, join, *rest = built(tree, tmp_path)
-    after = stop_tool.end_rules(spec, join, *rest)
+    after = stop_tool.end_rules(*spec, join, *rest)
     credit, *others = after.payloads[COPY]["rules"]
     closed = {"effective_from": "2018-01-01", "formula": "2200", "effective_to": "2026-12-31"}
     assert credit["versions"] == [closed]
@@ -397,22 +538,37 @@ def test_without_a_record_the_build_is_as_before(tree, tmp_path) -> None:
     tree.script(SPEC)
     del tree[RECORD]
     spec, join, *rest = built(tree, tmp_path)
-    assert stop_tool.end_rules(spec, join, *rest) is join
-    assert stop_tool.end_rules(spec, None, *rest) is None
+    assert stop_tool.end_rules(*spec, join, *rest) is join
+    assert stop_tool.end_rules(*spec, None, *rest) is None
 
 
-def test_the_build_refuses_a_copied_amount_that_the_record_lacks(tree, tmp_path) -> None:
+def test_the_build_ends_a_copied_amount_that_the_record_lacks_too(tree, tmp_path) -> None:
     tree.script(SPEC)
     tree.put(COPY, {"rules": [rule("credit_under_another_name", "2200", "2018-01-01")]})
-    with pytest.raises(stop_tool.DatedRuleStopError, match="credit_under_another_name"):
-        stop_tool.end_rules(*built(tree, tmp_path))
+    spec, *rest = built(tree, tmp_path)
+    (ended,) = stop_tool.end_rules(*spec, *rest).payloads[COPY]["rules"]
+    assert ended["versions"][0]["effective_to"] == "2026-12-31"
+
+
+def test_a_stop_stays_until_its_own_rule_is_repaired(tree, tmp_path) -> None:
+    """The yearly amount is corrected, and the statute still has the old one."""
+    tree.script(SPEC)
+    tree.put(OLD, changed(document_2026(), "credit_amount", formula="2250"))
+    spec, *rest = built(tree, tmp_path)
+    assert stop_tool.end_rules(*spec, *rest).payloads[COPY]["rules"][0]["versions"][0]["effective_to"]
+    assert years.outdated(tree, [RECORD]) == []
+    before = json.loads(tree[RECORD])["stops"]
+    tree.put(COPY, with_rule(modules()[COPY], rule("another", "2250", "2018-01-01")))
+    after = json.loads(tree.script(SPEC, pairs=())[RECORD])["stops"]
+    assert [stop["rule"].split("#")[1] for stop in after] == ["another", "credit_in_the_statute"]
+    assert after[1:] == before
 
 
 def test_a_stop_does_nothing_once_the_rule_reads_the_yearly_amount(tree, tmp_path) -> None:
     tree.script(SPEC)
     tree.put(COPY, {"rules": [rule("credit_in_the_statute", "credit_amount", "2018-01-01", kind="derived")]})
     spec, join, *rest = built(tree, tmp_path)
-    after = stop_tool.end_rules(spec, join, *rest)
+    after = stop_tool.end_rules(*spec, join, *rest)
     assert (after.payloads, after.report) == (join.payloads, join.report)
 
 
@@ -424,6 +580,7 @@ def test_a_stop_does_nothing_once_the_rule_reads_the_yearly_amount(tree, tmp_pat
     [
         (READER, with_rule(modules()[READER], rule("more", "total * 2", kind="derived")), None),
         (OLD, changed(document_2026(), "credit_limits", values={1: 505, 2: 700}), None),
+        (OLD, changed(document_2026(), "credit_limit", formula="700"), "credit_limits is a new amount that no"),
         # The repair that a stop waits for: the rule reads the yearly amount.
         (COPY, {"rules": [rule("credit_in_the_statute", "credit_amount", kind="derived")]}, None),
         (COPY, {"rules": [rule("renamed", "2200", "2018-01-01")]}, "renamed: Has 2200"),
@@ -442,29 +599,85 @@ def test_a_later_change_to_a_rule_file_counts_only_if_the_result_is_wrong(tree, 
         assert len(found) == 1 and reason in found[0]
 
 
+OTHER = ("us:policies/irs/doc-2026/other", "us:policies/irs/doc-2027/other")
+
+
+def other_document(start: str, end: str | None, amount: str) -> dict:
+    page = {"source_verification": {"corpus_citation_path": f"us/guidance/irs/doc-{start[:4]}/page-2"}}
+    return {"module": page, "rules": [rule("other_limit", amount, start, end)]}
+
+
+@pytest.mark.parametrize("first", ["the_import", "the_series"])
+def test_a_program_that_needs_one_more_later_file_is_named(tree, first) -> None:
+    tree.script(SPEC)
+    tree.put(OTHER[0], other_document("2026-01-01", None, "41"))
+    tree.put(OTHER[1], other_document("2027-01-01", "2027-12-31", "42"))
+    more = with_rule(modules()[READER], rule("more", "other_limit * 2", kind="derived"))
+    steps = {
+        "the_import": lambda: tree.put(READER, {**more, "imports": [OLD, OTHER[0]]}),
+        "the_series": lambda: tree.script(pairs=(OTHER,)),
+    }
+    steps.pop(first)()
+    # A paper that no series declares would only be stopped.
+    found = years.outdated(tree, [RECORD])
+    assert ["no series declares the paper" in item for item in found] == [True] * (first == "the_import")
+    for step in steps.values():
+        step()
+    (found,) = years.outdated(tree, [RECORD])
+    assert f"{OTHER[1]} is missing" in found and "--main HEAD" in found
+    record = json.loads(tree.script(SPEC, pairs=())[RECORD])
+    assert record["added"] == [NEW, OTHER[1]]
+    assert years.outdated(tree, [RECORD]) == []
+
+
+def test_a_series_that_a_record_used_does_not_go(tree) -> None:
+    before = tree[years.SERIES]
+    tree.script(SPEC)
+    tree[years.SERIES] = before
+    (found,) = years.outdated(tree, [RECORD])
+    assert "the series irs-credit is gone" in found
+
+
 # --- California -----------------------------------------------------------------
 
 CALIFORNIA = "programs/us-ca/snap/fy-2026.yaml"
-# As rulespec-us#4444 adds them.
-PAGES = """\
-    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
-    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
-    - policies/usda/fns/snap-fy2027-cola/page-3
-    - policies/usda/fns/snap-fy2027-cola/page-4
-    - policies/usda/fns/snap-fy2027-cola/page-5
-    - policies/usda/fns/snap-fy2027-cola/page-6
-    - policies/usda/fns/snap-fy2027-cola/page-7
-"""
+# The merge of rulespec-us#4444, and main before it.
+MERGED, BEFORE = "4b11e0bf8cad9ba3df3cbe99a56f4f6889d6ead4", "550d7a0f180a46fd65197c9334f2daab90186beb"
+COLA = "us:policies/usda/fns/snap-fy2027-cola"
+# USDA's minimum benefit of $25, and five amounts that California's program doesn't use.
+COVERED = [
+    f"{COLA}/page-3#snap_elderly_disabled_separate_household_gross_income_limit_poverty_level_ratio",
+    f"{COLA}/page-3#snap_gross_income_limit_165_percent_fpl_48_states_dc_additional_member",
+    f"{COLA}/page-3#snap_gross_income_limit_165_percent_fpl_48_states_dc_table",
+    f"{COLA}/page-3#snap_gross_income_limit_poverty_level_ratio",
+    f"{COLA}/page-5#snap_minimum_allotment_48_states_dc",
+    f"{COLA}/page-7#snap_change_reporting_income_threshold_48_states_dc",
+]
 
 
-def test_california_gets_the_list_of_4444() -> None:
-    """The script puts the five pages into the file before #4444, byte for byte."""
-    before = (ROOT / CALIFORNIA).read_text().replace(PAGES, "")
-    last = "    - regulations/7-cfr/273/24\n"
-    assert "snap-fy2027-cola" not in before and before.count(last) == 1
-    series_text = (ROOT / years.SERIES).read_text()
-    written = years.extended(CALIFORNIA, before, None, series_text, years.Folder(ROOT), COMMIT)
-    assert written[CALIFORNIA] == before.replace(last, last + PAGES)
-    record = json.loads(written[years.record_name(CALIFORNIA)])
-    assert [module.rsplit("/", 1)[1] for module in record["added"]] == [f"page-{n}" for n in range(3, 8)]
+def test_california_comes_out_as_4444_merged_it() -> None:
+    """The script puts the five pages into the file of that day, byte for byte."""
+    before = years.Commit(ROOT, BEFORE)
+    try:
+        years.git(ROOT, "cat-file", "-e", MERGED)
+    except years.YearsError:
+        assert os.environ.get("GITHUB_ACTIONS") != "true", "the checkout lacks the history of main"
+        pytest.skip(f"no commit {MERGED}")
+    with pytest.raises(years.YearsError) as refused:
+        years.written_files(before, BEFORE, [CALIFORNIA], [])
+    assert all(at in str(refused.value) for at in COVERED) and str(refused.value).count("us:") == len(COVERED)
+    issues = dict.fromkeys(COVERED, "rulespec-us#1394")
+    written = years.written_files(before, BEFORE, [CALIFORNIA], [], issues)
+    assert written[CALIFORNIA] == years.Commit(ROOT, MERGED).text(CALIFORNIA)
+    record = json.loads(written[stop_tool.record_name(CALIFORNIA)])
+    assert record["added"] == [f"{COLA}/page-{number}" for number in range(3, 8)]
     assert record["stops"] == []
+    assert [entry["rule"] for entry in record["unread"] if "issue" in entry] == COVERED
+
+
+def test_a_record_may_stand_where_it_is_written() -> None:
+    """The shared layout check refuses a file that no rule of this file allows."""
+    layout = yaml.safe_load((ROOT / ".axiom/repository-structure.yaml").read_text())
+    allowed = {pattern: rule["allow_extensions"] for rule in layout["path_rules"] for pattern in rule["patterns"]}
+    folder, name = stop_tool.record_name(CALIFORNIA).split("/", 1)
+    assert Path(name).suffix in allowed[f"{folder}/**"]
