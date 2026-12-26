@@ -6,9 +6,10 @@ program (axiom-compose), compiles it to an executable artifact
 (axiom-rules-engine compile), stamps provenance into the artifact metadata, and
 writes a manifest describing everything that was built.
 
-The output is deterministic for a given (corpus SHA, composer version, engine
-version): no timestamps or randomness enter the artifacts or the manifest, so
-rebuilding the same commit yields byte-identical outputs.
+No time or random value enters the artifacts or the manifest. The same toolchain
+gives the same bytes again from a checkout that holds the same commit and nothing
+else, if it names the same origin and engine revision (see corpus_provenance and
+engine_build_sha).
 
 Modes:
   --check      compile everything in a temporary folder and leave dist/ alone;
@@ -16,10 +17,9 @@ Modes:
                (and if an allowlisted spec unexpectedly succeeds, say so, so the
                allowlist shrinks).
   (default)    the same, and then write dist/: composed modules, stamped
-               artifacts, manifest.json, and the joined modules of a program
-               with two fiscal years. They replace the files of an earlier
-               build. Another file there with such a name stops the build
-               before it writes (see earlier_build).
+               artifacts, the joined modules of a program with two fiscal
+               years, and manifest.json. dist/ must be new or empty: the build
+               never removes or replaces anything in it.
 
 Requirements: `axiom_compose` importable, AXIOM_RULES_ENGINE_BIN pointing at an
 axiom-rules-engine binary, and this script running from (or given) the corpus
@@ -63,11 +63,13 @@ EXPECTED_ARTIFACT_SCHEMA_VERSION = 2
 # the building engine's version — any engine >= this that supports the artifact
 # schema can load it. Raise only when an emitted feature demands a newer engine.
 MIN_ENGINE_VERSION = "0.1.0"
-# The publish step takes manifest.json and every file with one of these endings.
-RELEASED = (".compiled.json", ".rulespec.yaml", ".joined.tar")
 # California's archive has 0.13 MB. tools/rebuild_program.py reads no larger one,
 # so the build makes none.
 ARCHIVE_LIMIT = 16 * 1024 * 1024
+# Files are written at paths made from this name, so no part may be empty or "..".
+MODULE = re.compile(r"[a-z]{2}(-[a-z0-9]+)*:[^./\\][^/\\]*(/[^./\\][^/\\]*)*")
+# A replacement object (git replace) would show another commit's files as this one's.
+GIT = ("git", "--no-replace-objects")
 
 
 @dataclass
@@ -113,14 +115,24 @@ def discover_specs(root: Path) -> list[SpecBuild]:
 
 def git_output(root: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        [*GIT, "-C", str(root), *args], capture_output=True, text=True, check=True
     ).stdout.strip()
+
+
+def git_blob(root: Path, commit: str, path: str) -> bytes | None:
+    """The bytes of a file in a commit, or None if the commit lacks it."""
+    blob = subprocess.run(
+        [*GIT, "-C", str(root), "cat-file", "blob", f"{commit}:{path}"],
+        capture_output=True, check=False,
+    )
+    return None if blob.returncode else blob.stdout
 
 
 def corpus_provenance(root: Path) -> dict:
     sha = git_output(root, "rev-parse", "HEAD")
-    # Untracked files (e.g. a previous dist/) don't affect what compiles;
-    # only tracked modifications make the corpus state unreproducible.
+    # Only a change to a tracked file counts, because the workflow's checkout has
+    # untracked ones (.engine-src/). An untracked spec or module compiles too, and
+    # isn't seen here.
     dirty = bool(git_output(root, "status", "--porcelain", "--untracked-files=no"))
     origin = ""
     try:
@@ -170,11 +182,11 @@ def validation_toolchain(root: Path) -> dict:
 
 
 def engine_build_sha(engine_bin: str) -> str:
-    """The git SHA of the axiom-rules-engine checkout the binary was built from.
+    """The git SHA to record for the engine: AXIOM_RULES_ENGINE_SHA, or else the
+    HEAD of the checkout around the binary.
 
-    This is real build provenance, not a pin: prefer an explicit
-    AXIOM_RULES_ENGINE_SHA (CI can set it from the engine checkout), else derive
-    it by walking up from the binary path to its git repo and reading HEAD.
+    It is the revision that the binary was built from only if that checkout
+    hasn't moved since; the pinned engine doesn't report its own.
     Returns "" if neither is available (e.g. a relocated binary) — callers must
     treat "" as "unknown", never substitute a pin.
     """
@@ -198,7 +210,7 @@ def build_compat(engine_version: str, engine_sha: str, artifact_schema: int) -> 
 
     - artifact_schema: the compiled-artifact format generation, READ BACK from
       the artifact the engine actually emitted — never a hardcoded claim.
-    - built_by_engine: pure provenance (version + real build sha) — never gates.
+    - built_by_engine: pure provenance (version + engine_build_sha) — never gates.
     - requires_engine: the negotiation floor. It carries BOTH dimensions,
       because they move independently and only one of them gates:
 
@@ -287,7 +299,7 @@ def assemble_manifest(
         "corpus": corpus,
         "composer_version": composer,
         # Kept for backward compatibility (was the only engine identity);
-        # `engine.git_sha` is the real, non-stale one consumers should read.
+        # `engine.git_sha` tells two builds of one version apart (engine_build_sha).
         "engine_version": engine_version,
         "engine": {"version": engine_version, "git_sha": engine_sha},
         # The pins the repo is VALIDATED against — provenance of validation, not
@@ -319,12 +331,9 @@ def committed_sha256(root: Path, file: Path) -> str:
     """
     content = file.read_bytes()
     name = file.relative_to(root).as_posix()
-    blob = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "blob", f"HEAD:./{name}"],
-        capture_output=True, check=False,
-    )
-    if blob.returncode == 0 and blob.stdout == content.replace(b"\r\n", b"\n"):
-        content = blob.stdout
+    committed = git_blob(root, "HEAD", f"./{name}")
+    if committed == content.replace(b"\r\n", b"\n"):
+        content = committed
     return hashlib.sha256(content).hexdigest()
 
 
@@ -348,6 +357,10 @@ def spec_import_roots(spec) -> tuple[str, ...]:
 
 
 def module_file(root: Path, target: str) -> Path:
+    """Where ``root`` holds a module. The build and the rebuild both ask here, so
+    that no name leads out of a folder that they write."""
+    if not MODULE.fullmatch(target):
+        raise ValueError(f"{target!r} doesn't name a module")
     jurisdiction, path = target.split(":", 1)
     return root / jurisdiction / f"{path}.yaml"
 
@@ -457,6 +470,8 @@ def build_program(
         scope = dated_rule_join.import_closure(
             spec_import_roots(load_spec(root / build.spec_path)), payloads
         )
+        for target in scope:
+            module_file(root, target)  # Refuse a bad name before anything is staged.
         join = dated_rule_join.join_dated_rules(series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
@@ -538,51 +553,6 @@ def load_allowlist(root: Path) -> set[str]:
     }
 
 
-def earlier_build(dist: Path) -> list[Path]:
-    """The files of an earlier build in ``dist``, which this one replaces.
-
-    A program of that build may be gone, or list one fiscal year now, and the
-    publish step would release the file that it left. A file is the build's own
-    if the manifest there gives its name and its sha256; the manifest is, if it
-    has the fields that ``assemble_manifest`` writes. Any other file that the
-    publish step would take, a link among them, stops the build. So does one with
-    such a name in capitals, which on some systems is the same file.
-    """
-    if dist.is_symlink() or (dist.exists() and not dist.is_dir()):
-        raise SystemExit(f"{dist} isn't a plain folder; nothing was written")
-    manifest = dist / "manifest.json"
-    found = [
-        file for file in (sorted(dist.iterdir()) if dist.exists() else [])
-        if file.name.lower() == manifest.name or file.name.lower().endswith(RELEASED)
-    ]
-    own = set()
-    try:
-        recorded = json.loads(manifest.read_bytes())
-        if recorded.keys() != assemble_manifest([], {}, "", "", "", {}, 0).keys():
-            raise ValueError("another manifest")
-        for entry in recorded["programs"]:
-            joined = entry.get("joined_modules", {})
-            own |= {
-                (entry["artifact"], entry["artifact_sha256"]),
-                (entry["rulespec"], entry["rulespec_sha256"]),
-                (joined.get("archive"), joined.get("archive_sha256")),
-            }
-        own.add((manifest.name, sha256_file(manifest)))
-    except (OSError, ValueError, LookupError, TypeError, AttributeError):
-        pass  # Not a manifest of this build, so it stops the build too.
-    if other := [
-        file.name for file in found
-        if file.is_symlink() or not file.is_file() or (file.name, sha256_file(file)) not in own
-    ]:
-        raise SystemExit(
-            f"{dist} has files that aren't an earlier build's, or were changed since: "
-            f"{', '.join(other)}. Nothing was written or removed; move them away or "
-            "name another folder with --dist."
-        )
-    # The manifest last: if their removal stops halfway, it still names the others.
-    return sorted(found, key=lambda file: file == manifest)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -607,8 +577,13 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
         return 2
 
     dist = args.dist or root / "dist"
-    if not args.check:
-        earlier_build(dist)  # Stop now rather than after every compile.
+    if not args.check and (
+        dist.is_symlink() or dist.exists() and (not dist.is_dir() or any(dist.iterdir()))
+    ):
+        raise SystemExit(
+            f"{dist} is a link, a file or a folder that isn't empty; nothing was "
+            "written. Give a new or empty folder with --dist."
+        )
 
     builds = discover_specs(root)
     allowlist = load_allowlist(root)
@@ -626,7 +601,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
     elif toolchain.get("axiom_rules_engine_ref") and engine_sha != toolchain["axiom_rules_engine_ref"]:
         print(
             f"WARN: built engine {engine_sha[:12]} != validation pin "
-            f"{toolchain['axiom_rules_engine_ref'][:12]} — stamping the real build sha",
+            f"{toolchain['axiom_rules_engine_ref'][:12]} — stamping the former",
             file=sys.stderr,
         )
 
@@ -728,7 +703,6 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
                 "outputs": build.outputs,
                 "artifact": artifact_path.name,
                 "artifact_sha256": sha256_file(artifact_path),
-                "rulespec": module_path.name,
                 "rulespec_sha256": sha256_file(module_path),
                 "compat": compat,
                 "counts": {
@@ -761,12 +735,11 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
         artifact_schemas.pop() if artifact_schemas else EXPECTED_ARTIFACT_SCHEMA_VERSION,
     )
     if not args.check:
-        for file in earlier_build(dist):
-            file.unlink()
+        # "xb" never replaces a file, also one that came since the look at dist/ above.
+        # The manifest is last, so a folder without one isn't a whole build.
+        files.append(workdir / "manifest.json")
+        files[-1].write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
         dist.mkdir(parents=True, exist_ok=True)
-        # The manifest first: if this stops halfway, the next build knows the whole files.
-        with (dist / "manifest.json").open("xb") as new:
-            new.write((json.dumps(manifest, indent=2) + "\n").encode())
         for file in files:
             with (dist / file.name).open("xb") as new:
                 new.write(file.read_bytes())

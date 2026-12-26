@@ -10,10 +10,11 @@ is; ``gh attestation verify`` tells whether it is this repository's.
 
 The modules come from the commit that the manifest names, through git, so that
 commit must be in the clone at ``--root``; the modules in its working tree are
-neither read nor changed. A program that lists two fiscal years was compiled from
-modules that the build joined by date (tools/dated_rule_join.py). No commit holds
-those, so they come from ``*.joined.tar``. They go into a temporary copy of the
-commit's modules, and there the engine compiles the released YAML.
+neither read nor changed, and replacement objects (``git replace``) are ignored.
+A program that lists two fiscal years was compiled from modules that the build
+joined by date (tools/dated_rule_join.py). No commit holds those, so they come
+from ``*.joined.tar``. They go into a temporary copy of the commit's modules, and
+there the engine compiles the released YAML.
 
 The result gets the released program's ``metadata.provenance``, as the build
 would write it, and must then be the released file byte for byte. The manifest
@@ -50,11 +51,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import build_program_artifacts as builder  # noqa: E402
 import dated_rule_join  # noqa: E402
 
-# Files are written at paths made from these two, so no part may be ".." or absolute.
+# Files are read and written at paths made from this name.
 PROGRAM = re.compile(r"[a-z]{2}(-[a-z0-9]+)+")
-MODULE = re.compile(
-    r"[a-z]{2}(-[a-z0-9]+)*:(legislation|policies|regulations|statutes)(/[^./\\][^/\\]*)+"
-)
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
 # What this command reads of a manifest. "*" stands for every key; a list has one
@@ -108,22 +106,12 @@ def as_text(value: object) -> str:
     return json.dumps(value, sort_keys=True)
 
 
-def module_path(target: str) -> str:
-    """Where the repository, the archive and the temporary copy hold a module."""
-    if not MODULE.fullmatch(target):
-        raise RebuildError(f"{target!r} doesn't name a module")
-    return builder.module_file(Path(), target).as_posix()
-
-
 def committed_module(root: Path, commit: str, target: str) -> bytes:
-    path = module_path(target)
-    blob = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "blob", f"{commit}:{path}"],
-        capture_output=True, check=False,
-    )
-    if blob.returncode:
+    path = builder.module_file(Path(), target).as_posix()
+    content = builder.git_blob(root, commit, path)
+    if content is None:
         raise RebuildError(f"commit {commit} has no {path}")
-    return blob.stdout
+    return content
 
 
 def program_entry(manifest: object, artifact: str) -> dict:
@@ -166,7 +154,7 @@ def read_joined_modules(content: bytes, hashes: Mapping[str, str]) -> dict[str, 
     Nothing is unpacked here. A member is read only if it is a plain file at the
     path of a module that ``hashes`` names.
     """
-    targets = {module_path(target): target for target in hashes}
+    targets = {builder.module_file(Path(), target).as_posix(): target for target in hashes}
     found: dict[str, bytes] = {}
     with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as tar:
         for member in tar:
@@ -228,7 +216,7 @@ def stage_modules(
             continue
         seen.add(target)
         content = joined[target] if target in joined else committed_module(root, commit, target)
-        file = stage / module_path(target)
+        file = builder.module_file(stage, target)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(content)
         pending += imports(content, target)
@@ -272,12 +260,10 @@ def rebuild(root: Path, release: Path, program: str, engine_bin: str) -> str:
         raise RebuildError(f"the manifest names no commit: {commit!r}")
     if manifest["corpus"]["dirty"]:
         raise RebuildError(f"the release was built from a checkout that differs from {commit}")
-    known = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"],
-        capture_output=True, check=False,
-    )
-    if known.returncode:
-        raise RebuildError(f"commit {commit} isn't in {root}; fetch it first")
+    try:
+        builder.git_output(root, "cat-file", "-e", f"{commit}^{{commit}}")
+    except subprocess.CalledProcessError:
+        raise RebuildError(f"commit {commit} isn't in {root}; fetch it first") from None
 
     joins = entry.get("dated_rule_joins", [])
     joined = joined_modules(

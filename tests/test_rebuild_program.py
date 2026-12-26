@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -177,6 +178,7 @@ def stand_in(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
         patch.setitem(sys.modules, "axiom_compose", stand_in_composer())
         patch.setenv("AXIOM_RULES_ENGINE_SHA", ENGINE_SHA)
         release = build(root, tmp / "dist", str(binary))
+        (tmp / "again").mkdir()  # An empty folder will do, as well as none.
         again = build(root, tmp / "again", str(binary))
     return SimpleNamespace(root=root, release=release, again=again, engine=str(binary))
 
@@ -270,7 +272,7 @@ def test_a_one_year_program_has_no_archive(stand_in) -> None:
     single = set(entry_of(stand_in.release, "us-single"))
     assert single == {
         "jurisdiction", "program_id", "period", "spec_path", "spec_sha256", "outputs", "artifact",
-        "artifact_sha256", "rulespec", "rulespec_sha256", "compat", "counts",
+        "artifact_sha256", "rulespec_sha256", "compat", "counts",
     }
     assert set(entry_of(stand_in.release, "us-small")) - single == {"dated_rule_joins", "joined_modules"}
 
@@ -282,15 +284,11 @@ def test_a_second_build_writes_the_same_bytes(stand_in) -> None:
         assert (stand_in.release / name).read_bytes() == (stand_in.again / name).read_bytes(), name
 
 
-def test_the_manifest_has_the_sha256_of_each_file(stand_in) -> None:
-    hashed = {"manifest.json"}
+def test_the_manifest_has_the_sha256_of_each_program_and_its_yaml(stand_in) -> None:
     for program in ("us-small", "us-single"):
         entry = entry_of(stand_in.release, program)
-        joined = entry.get("joined_modules", {"archive": "manifest.json"})
-        hashed |= {entry["artifact"], entry["rulespec"], joined["archive"]}
         assert entry["artifact_sha256"] == builder.sha256_file(stand_in.release / entry["artifact"])
-        assert entry["rulespec_sha256"] == builder.sha256_file(stand_in.release / entry["rulespec"])
-    assert hashed == {path.name for path in stand_in.release.iterdir()}
+        assert entry["rulespec_sha256"] == builder.sha256_file(stand_in.release / f"{program}.rulespec.yaml")
 
 
 def test_a_machine_with_other_line_ends_writes_the_same_bytes(
@@ -366,111 +364,44 @@ def test_a_check_leaves_the_output_folder_alone(
     assert not (tmp_path / "none").exists()
 
 
-def _link(release: Path) -> None:
-    """The build's own file, moved away with a link to it left behind."""
-    (release / "us-small.compiled.json").rename(release / "moved")
-    (release / "us-small.compiled.json").symlink_to("moved")
-
-
-LEFTOVERS = {
-    **{
-        f"a hand-written {name}": (name, lambda release, name=name: (release / name).write_text("mine\n"))
-        for name in ("draft.rulespec.yaml", "draft.compiled.json", "draft.joined.tar")
-    },
-    "an own file that was changed": (
-        "us-small.rulespec.yaml",
-        lambda release: (release / "us-small.rulespec.yaml").write_text("mine\n")),
-    "a link to an own file": ("us-small.compiled.json", _link),
-    "a link to nothing": (
-        "x.joined.tar", lambda release: (release / "x.joined.tar").symlink_to("nowhere")),
-    "a folder": ("x.rulespec.yaml", lambda release: (release / "x.rulespec.yaml").mkdir()),
-    "a manifest of something else": (
-        "manifest.json", lambda release: (release / "manifest.json").write_text('{"name": "mine"}')),
-    "a manifest without the YAML's sha256": (
-        "manifest.json",
-        lambda release: edit_manifest(release, lambda _, entry: entry.pop("rulespec_sha256"))),
-    "a manifest with programs of something else": (
-        "manifest.json", lambda release: (release / "manifest.json").write_text('{"programs": []}')),
-    "a manifest with another field": (
-        "manifest.json", lambda release: edit_manifest(release, lambda manifest, _: manifest.update(x=1))),
-    # On a Mac this is the file that the build would write.
-    "a name in capitals": (
-        "US-NEW.Rulespec.YAML", lambda release: (release / "US-NEW.Rulespec.YAML").write_text("mine\n")),
-    "no manifest": ("us-small.joined.tar", lambda release: (release / "manifest.json").unlink()),
+USED = {
+    "a file in it": lambda dist: (dist.mkdir(), (dist / "notes.txt").touch()),
+    "a link to an empty folder": lambda dist: dist.symlink_to("empty"),
+    "a link to nothing": lambda dist: dist.symlink_to("nowhere"),
+    "a file": lambda dist: dist.touch(),
 }
 
 
-@pytest.mark.parametrize("name, leave", LEFTOVERS.values(), ids=LEFTOVERS.keys())
-def test_a_file_that_is_not_an_earlier_builds_stops_the_build(
-    stand_in, copy: Path, monkeypatch: pytest.MonkeyPatch, name: str, leave
+@pytest.mark.parametrize("make", USED.values(), ids=USED.keys())
+def test_the_build_stops_unless_the_output_folder_is_new_or_empty(
+    stand_in, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], object]
 ) -> None:
-    leave(copy)
-    before = contents(copy)
+    (tmp_path / "empty").mkdir()
+    make(tmp_path / "dist")
+    before = contents(tmp_path)
     # It stops before the composer is loaded.
     monkeypatch.setitem(sys.modules, "axiom_compose", None)
-    with pytest.raises(SystemExit, match=f"files that aren't an earlier build's.*[ ]{name}[,.]"):
-        run_build(stand_in.root, copy, stand_in.engine)
-    assert contents(copy) == before
-
-
-def test_a_file_that_comes_during_the_build_stays(stand_in, composer, copy: Path) -> None:
-    before = {}
-
-    def leave_a_draft(*arguments):
-        (copy / "draft.rulespec.yaml").write_text("mine\n")
-        before.update(contents(copy))
-        return SimpleNamespace(modules={})
-
-    sys.modules["axiom_compose"].load_corpus_from_roots = leave_a_draft
-    with pytest.raises(SystemExit, match="draft.rulespec.yaml"):
-        run_build(stand_in.root, copy, stand_in.engine)
-    assert contents(copy) == before != {}
-
-
-def test_a_removal_that_stops_halfway_leaves_the_manifest(
-    stand_in, composer, copy: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    remove, removed = Path.unlink, []
-
-    def fail_at_the_third(path: Path, *args, **kwargs) -> None:
-        if path.parent == copy:
-            if len(removed) == 2:
-                raise OSError("stopped")
-            removed.append(path.name)
-        remove(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "unlink", fail_at_the_third)
-        with pytest.raises(OSError, match="stopped"):
-            run_build(stand_in.root, copy, stand_in.engine)
-    assert len(removed) == 2 and (copy / "manifest.json").exists()
-    build(stand_in.root, copy, stand_in.engine)
-    assert {file.name: file.read_bytes() for file in copy.iterdir()} == {
-        file.name: file.read_bytes() for file in stand_in.release.iterdir()
-    }
-
-
-def test_an_output_folder_that_is_a_link_stops_the_build(stand_in, copy: Path, tmp_path: Path) -> None:
-    before = contents(copy)
-    (tmp_path / "dist").symlink_to(copy)
-    with pytest.raises(SystemExit, match="isn't a plain folder"):
+    with pytest.raises(SystemExit) as stopped:
         run_build(stand_in.root, tmp_path / "dist", stand_in.engine)
-    assert contents(copy) == before
+    assert "Give a new or empty folder with --dist." in stopped.value.code
+    assert "\n" not in stopped.value.code
+    assert contents(tmp_path) == before
 
 
-def test_a_build_leaves_no_file_of_an_earlier_one(stand_in, composer, tmp_path: Path) -> None:
-    root = Path(shutil.copytree(stand_in.root, tmp_path / "root"))
-    dist = Path(shutil.copytree(stand_in.release, tmp_path / "dist"))
-    (dist / "notes.txt").write_text("not the build's\n")
-    # The two-year program lists one year now, and the other program is gone.
-    shutil.rmtree(root / "programs/us/single")
-    one_year = {**SMALL_SPEC, "scope": {"federal": SMALL_SPEC["scope"]["federal"][:2]}}
-    (root / "programs/us/small/fy-2026.yaml").write_text(yaml.safe_dump(one_year))
-    commit(root)
-    build(root, dist, stand_in.engine)
-    assert sorted(path.name for path in dist.iterdir()) == [
-        "manifest.json", "notes.txt", "us-small.compiled.json", "us-small.rulespec.yaml"
-    ]
+def test_a_file_that_comes_during_the_build_stays(stand_in, composer, tmp_path: Path) -> None:
+    mine = tmp_path / "dist/us-small.rulespec.yaml"
+    load = sys.modules["axiom_compose"].load_corpus_from_roots
+
+    def write_mine(roots) -> Corpus:
+        mine.parent.mkdir()
+        mine.write_text("mine\n")
+        return load(roots)
+
+    sys.modules["axiom_compose"].load_corpus_from_roots = write_mine
+    with pytest.raises(FileExistsError):
+        run_build(stand_in.root, mine.parent, stand_in.engine)
+    assert mine.read_text() == "mine\n"
+    assert not (mine.parent / "manifest.json").exists()
 
 
 def test_the_stamp_changes_no_number(tmp_path: Path) -> None:
@@ -667,9 +598,28 @@ def test_a_rebuild_needs_an_engine(stand_in) -> None:
 
 
 def test_a_release_from_before_the_yaml_had_a_sha256_is_rebuilt(stand_in, copy: Path) -> None:
-    edit_manifest(copy, lambda _, entry: (entry.pop("rulespec"), entry.pop("rulespec_sha256")))
+    edit_manifest(copy, lambda _, entry: entry.pop("rulespec_sha256"))
     ran = rebuild(stand_in.root, copy, "us-small", stand_in.engine)
     assert ran.returncode == 0, ran.stderr
+
+
+def readme_block(command: str) -> str:
+    """The commands of the one block in the README that has ``command``."""
+    blocks = [text.split("```")[0] for text in README.read_text().split("```bash\n")[1:]]
+    (block,) = [block for block in blocks if command in block]
+    return block
+
+
+def test_the_readme_gives_both_builds_the_engine(tmp_path: Path) -> None:
+    fake = tmp_path / "python"
+    fake.write_text('#!/bin/sh\necho "$AXIOM_RULES_ENGINE_BIN $*"\n')
+    fake.chmod(0o755)
+    ran = subprocess.run(
+        ["bash", "-c", readme_block("build_program_artifacts.py")], check=True, capture_output=True,
+        text=True, env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": "/home"},
+    )
+    command = "/home/axiom-rules/target/release/axiom-rules-engine tools/build_program_artifacts.py"
+    assert [line.strip() for line in ran.stdout.splitlines()] == [f"{command} --check", command]
 
 
 @pytest.mark.parametrize("verified, chosen, runs", [
@@ -680,10 +630,7 @@ def test_the_readme_rebuilds_only_the_release_that_was_chosen(
 ) -> None:
     if shutil.which("jq") is None and not REQUIRE_EXECUTABLE:
         pytest.skip("jq isn't here")
-    (block,) = [
-        text.split("```")[0] for text in README.read_text().split("```bash\n")[1:]
-        if "rebuild_program.py" in text.split("```")[0]
-    ]
+    block = readme_block("rebuild_program.py")
     assert block.count("<full-commit-sha>") == 1
     (tmp_path / "bin").mkdir()
     (tmp_path / "release").mkdir()
@@ -790,17 +737,8 @@ REFUSED_RELEASES = {
         _manifest(lambda manifest, entry: (
             entry.update(corpus=dict(manifest["corpus"])), manifest["corpus"].update(sha="0" * 40))),
         "the manifest has corpus twice"),
-    **{
-        f"a second {field}": (
-            _manifest(lambda manifest, entry, field=field: entry.update({field: manifest[field]})),
-            f"the manifest has {field} twice")
-        for field in ("engine", "engine_version", "composer_version", "artifact_schema", "corpus_release")
-    },
     "an engine of another revision": (
         _manifest(lambda manifest, _: manifest["engine"].update(git_sha="f" * 40)),
-        "the manifest names another engine than the released program"),
-    "an engine of another version": (
-        _manifest(lambda manifest, _: manifest["engine"].update(version="2.0")),
         "the manifest names another engine than the released program"),
     "an engine_version of another engine": (
         _both(lambda manifest, _: manifest.update(engine_version="2.0")),
@@ -874,12 +812,6 @@ def test_a_manifest_of_another_form_is_refused(
     assert_refused(rebuild(stand_in.root, copy, "us-small", stand_in.engine), message)
 
 
-def test_false_in_both_places_is_not_0(stand_in, copy: Path) -> None:
-    edit_both(copy, lambda manifest, _: manifest["corpus"].update(dirty=0))
-    ran = rebuild(stand_in.root, copy, "us-small", stand_in.engine)
-    assert_refused(ran, "manifest.json/corpus/dirty isn't true or false")
-
-
 @pytest.mark.parametrize("text", ["[]", "null", "", "{", '"x"'])
 def test_a_manifest_that_is_no_object_is_refused(stand_in, copy: Path, text: str) -> None:
     (copy / "manifest.json").write_text(text)
@@ -904,11 +836,60 @@ def test_a_program_name_is_not_a_path(stand_in, copy: Path, name: str) -> None:
 
 @pytest.mark.parametrize("target", [
     "us:policies/../../x", "us:../x", "..:us/policies/x", "us:/policies/x", "/us:policies/x",
-    "us/policies:policies/x", "us:policies/.x", "us:policies/a\\x", "us:policies", "us:tools/x", "us", "",
+    "us/policies:policies/x", "us:policies/.x", "us:policies/a\\x", "us:policies//x", "us:", "us", "",
 ])
-def test_a_module_outside_the_module_folders_is_refused(target: str) -> None:
-    with pytest.raises(rebuilder.RebuildError, match="doesn't name a module"):
-        rebuilder.module_path(target)
+def test_a_module_name_that_could_lead_out_is_refused(target: str) -> None:
+    with pytest.raises(ValueError, match="doesn't name a module"):
+        builder.module_file(Path(), target)
+
+
+@pytest.mark.parametrize("target, file", [
+    ("us:policies/a/y1", Y1), ("us-mo:manual/x", "us-mo/manual/x.yaml"),
+    ("us-la:statutes/47:294", "us-la/statutes/47:294.yaml"), ("us-nj:statutes/54a:4-7", "us-nj/statutes/54a:4-7.yaml"),
+])
+def test_a_module_name_as_the_repository_has_them_is_taken(target: str, file: str) -> None:
+    assert builder.module_file(Path(), target) == Path(file)
+
+
+def test_the_build_stages_nothing_if_an_import_leads_out(
+    stand_in, composer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    root = Path(shutil.copytree(stand_in.root, tmp_path / "a/b/rulespec-us"))
+    with (root / Y2).open("a") as module:
+        module.write("imports: ['us:../../../../draft.rulespec']\n")
+    # From the staging folder the import leads to the second of these.
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    for folder in (tmp_path, temporary):
+        (folder / "draft.rulespec.yaml").write_text(f"format: {folder.name}\n")
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    stage, staged = builder.stage_joined_corpus, []
+    monkeypatch.setattr(
+        builder, "stage_joined_corpus", lambda *arguments: (staged.append(1), stage(*arguments))
+    )
+    assert run_build(root, tmp_path / "dist", stand_in.engine, "--check") == 1
+    assert (temporary / "draft.rulespec.yaml").read_text() == "format: temporary\n"
+    assert not staged
+    assert (
+        "FAIL programs/us/small/fy-2026.yaml: 'us:../../../../draft.rulespec' doesn't name a module\n"
+        in capsys.readouterr().err
+    )
+
+
+def test_a_replacement_of_the_commit_is_not_read(stand_in, tmp_path: Path) -> None:
+    """``git replace`` shows another commit's files as those of the release's."""
+    clone = Path(shutil.copytree(stand_in.root, tmp_path / "clone"))
+    (clone / "us/statutes/1.yaml").write_text("format: later\n")
+    commit(clone)
+    for args in (["replace", "HEAD~1", "HEAD"], ["reset", "-q", "--hard", "HEAD~1"]):
+        subprocess.run(["git", "-C", str(clone), *args], check=True)
+    assert (clone / "us/statutes/1.yaml").read_text() == "format: later\n"
+    ran = rebuild(clone, stand_in.release, "us-small", stand_in.engine)
+    assert ran.returncode == 0, ran.stderr
+    # A build there records the commit's name, so it must say that the files differ.
+    assert builder.corpus_provenance(clone) == {
+        "repo": "clone", "sha": builder.git_output(stand_in.root, "rev-parse", "HEAD"), "dirty": True
+    }
 
 
 def test_an_import_cannot_leave_the_temporary_folder(stand_in, copy: Path) -> None:
@@ -941,9 +922,6 @@ def _sparse(own: dict) -> list:
 REFUSED_ARCHIVES = {
     "path above the folder": (_add("us/policies/../../x.yaml"), "isn't a module that the join named"),
     "absolute path": (_add("/us/policies/x.yaml"), "isn't a module that the join named"),
-    "path outside the module folders": (_add("tools/x.yaml"), "isn't a module that the join named"),
-    "hidden file": (_add("us/policies/.x.yaml"), "isn't a module that the join named"),
-    "not a YAML file": (_add("us/policies/x.py"), "isn't a module that the join named"),
     "symbolic link": (_add(Y1, tarfile.SYMTYPE, "/etc/hosts"), "isn't a plain file"),
     "hard link": (_add(Y1, tarfile.LNKTYPE, Y2), "isn't a plain file"),
     "sparse file": (_sparse, "isn't a plain file"),
@@ -975,13 +953,6 @@ def test_an_archive_with_anything_else_is_refused(stand_in, copy: Path, change, 
 # --- with the composer and the engine -----------------------------------------
 
 
-def as_one_year(release: Path, program: str) -> None:
-    """Take the join out of the release, so that the rebuild has the commit alone."""
-    edit_both(
-        release, lambda _, entry: (entry.pop("dated_rule_joins"), entry.pop("joined_modules")), program
-    )
-
-
 def test_small_programs_are_rebuilt(tmp_path: Path, engine: str) -> None:  # noqa: F811
     root = two_programs(tmp_path)
     release = build(root, tmp_path / "dist", engine)
@@ -1003,6 +974,8 @@ def test_california_and_new_york_snap_are_rebuilt(tmp_path: Path, engine: str) -
         if program not in joined:
             continue
         # Without the joined modules the released YAML doesn't compile.
-        as_one_year(release, program)
+        edit_both(
+            release, lambda _, entry: (entry.pop("dated_rule_joins"), entry.pop("joined_modules")), program
+        )
         ran = rebuild(ROOT, release, program, engine)
         assert_refused(ran, "duplicate derived rule", program)
