@@ -544,7 +544,7 @@ def test_a_state_amount_of_the_old_year_is_named_with_an_issue(tree, content, st
         (rule("a", "2200", "2018-01-01", dtype="Text"), False),
         (rule("a", "children  # 2200", "2018-01-01", kind="derived"), False),
         (rule("a", "child_2200 + 12200 + 2200.5", "2018-01-01", kind="derived"), False),
-        # The short form of one version. Some 500 rule files have it.
+        # The short form of one version, which the engine reads too.
         ({**rule("a", ""), "versions": [], "effective_from": "2018-01-01", "formula": "2200"}, True),
         ({"name": "a", "kind": "parameter", "dtype": "Money", "from": "2018-01-01", "formula": "2200"}, True),
     ],

@@ -173,10 +173,13 @@ def test_no_form_of_a_copy_answers_after_its_stop(tmp_path: Path, engine: str, s
     assert answers(engine, artifact, "2026-09", "2026-10", "2026-11", "2027-09") == ["298", None, None, None]
 
 
+@pytest.mark.parametrize("table", [False, True])
 @pytest.mark.parametrize(("amounts", "stopped"), [(("250", "298"), True), (("298", "250"), False)])
-def test_of_two_versions_with_one_first_day(tmp_path: Path, engine: str, amounts, stopped) -> None:  # noqa: F811
+def test_of_two_versions_with_one_first_day(tmp_path: Path, engine: str, amounts, stopped, table) -> None:  # noqa: F811
     """One engine takes the one below. A later one refuses such a file."""
-    statute = law(*(version("2025-10-01", amount) for amount in amounts))
+    fields = {"indexed_by": "size"} if table else {}
+    contents = [{1: int(amount), 2: 7} if table else amount for amount in amounts]
+    statute = law(*(version("2025-10-01", content) for content in contents), **fields)
     try:
         artifact, _ = build(tmp_path, engine, {STATUTE: statute}, record=[])
     except RuntimeError as error:
@@ -279,6 +282,43 @@ def test_every_version_that_began_gets_the_last_day(tmp_path: Path) -> None:
     (entry,) = join.report
     assert (entry["stopped_rule"], entry["periods"][0]["from"]) == (COPY, "2018-01-01")
     assert statute["rules"][0]["versions"][1] == OPEN  # What was read isn't changed.
+
+
+# As many rule files are written, for example 26 U.S.C. 213: the lists aren't indented.
+LESS_INDENTED = """\
+format: rulespec/v1
+module:
+  summary: 'A cap for each night: $298'
+rules:
+- name: copied_rate
+  kind: parameter
+  dtype: Money
+  unit: USD
+  versions:
+  - effective_from: '2018-01-01'
+    formula: '298'
+- name: another_rate
+  kind: parameter
+  dtype: Rate
+  versions:
+  - effective_from: '2018-01-01'
+    formula: '0.075'
+"""
+
+
+def test_a_file_with_less_indentation_is_read_as_any_other(tmp_path: Path) -> None:
+    """The stop is found, and the staged copy has one last day more. Nothing writes in the file itself."""
+    assert found(yaml.safe_load(LESS_INDENTED)) == [SEPTEMBER]
+    file = builder.module_file(tmp_path, STATUTE)
+    file.parent.mkdir(parents=True)
+    file.write_text(LESS_INDENTED)
+    modules = {STATUTE: yaml.safe_load(LESS_INDENTED)}
+    join = ended(tmp_path, assembled(tmp_path, [STOP]), modules)
+    builder.stage_joined_corpus(tmp_path, tmp_path / "stage", [STATUTE], join.payloads)
+    assert file.read_text() == LESS_INDENTED
+    expected = yaml.safe_load(LESS_INDENTED)
+    expected["rules"][0]["versions"][0]["effective_to"] = "2026-09-30"
+    assert yaml.safe_load(builder.module_file(tmp_path / "stage", STATUTE).read_text()) == expected
 
 
 def test_an_assembled_program_needs_its_very_record(tmp_path: Path) -> None:
