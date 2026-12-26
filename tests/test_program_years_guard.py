@@ -175,7 +175,7 @@ BY_HAND = {
     "record_no_issue": (edit(RECORD, "rulespec-us#7", "later"), RECORD),
     "record_reason_for_an_issue": (edit(RECORD, '"issue": "rulespec-us#7"', '"reason": "It is fine."'), RECORD),
     "record_digest": (cut(RECORD, r'"[0-9a-f]{64}"', f'"{"0" * 64}"'), RECORD),
-    "no_record": (lambda repo: repo.write({RECORD: None}), SPEC),
+    "no_record": (lambda repo: repo.write({RECORD: None}), RECORD),
     "no_program": (lambda repo: repo.write({SPEC: None}), SPEC),
     "no_series": (lambda repo: repo.write({years.SERIES: None}), years.SERIES),
     "new_program": (lambda repo: repo.write({NEW_SPEC: PROGRAM}), NEW_SPEC),
@@ -277,7 +277,8 @@ def test_a_repair_brings_its_new_record(repo) -> None:
     repo.commit("the new record")
     assert repo.problems(base) == []
     repo.git("switch", "-q", "main")
-    repo.write({"README.md": "main moves on"})
+    # Also in a rule file that the record was made from.
+    repo.write(module_files(READER, with_rule(modules()[READER], rule("more", "total * 2", kind="derived"))))
     base = repo.commit("main moves on")
     merged = years.Commit(repo.root, repo.merge("repair"))
     assert years.problems(repo.root, base, merged) == []
@@ -347,6 +348,54 @@ def test_the_later_year_can_be_taken_back(repo) -> None:
     assert repo.problems(added)
 
 
+def test_a_program_without_a_record_can_give_the_later_year_up(repo) -> None:
+    """The later year came before the first record, and before this script."""
+    repo.script(SPEC)
+    repo.write({RECORD: None})
+    base = repo.commit("the later year")
+    repo.write({SPEC: PROGRAM})
+    assert repo.problems(base) == []
+    repo.write({SPEC: PROGRAM.replace("Tax for", "Taxes for")})
+    (found,) = repo.problems(base)
+    assert "only the later year can change a program file; other changes have no way yet" in found
+
+
+def test_a_record_goes_only_with_the_later_year(repo) -> None:
+    repo.script(SPEC)
+    repo.write({RECORD: None})
+    later = repo.commit("the later year")
+    repo.script(SPEC, pairs=(), main=later)
+    assert repo.problems(later) == []  # The first record, as its own change.
+    base = repo.commit("the record")
+    series = (repo.root / years.SERIES).read_text()
+    repo.write({RECORD: None})
+    without_the_entry = json.loads(series)
+    without_the_entry["series"] = [entry for entry in without_the_entry["series"] if entry["id"] != "irs-credit"]
+    for more in (
+        {},
+        module_files(COPY, REPAIR),
+        {years.SERIES: json.dumps(without_the_entry, indent=2) + "\n"},
+    ):
+        repo.write({**module_files(COPY, modules()[COPY]), years.SERIES: series, **more})
+        assert f"{RECORD}: a record goes only with the later year" in " ".join(repo.problems(base))
+    repo.write({SPEC: PROGRAM, years.SERIES: series})
+    assert repo.problems(base) == []
+    # And the later year doesn't go without its record.
+    repo.write({RECORD: years.Commit(repo.root, base).text(RECORD)})
+    assert repo.problems(base)
+
+
+def test_the_way_back_is_the_last_program_without_the_later_year(repo) -> None:
+    repo.write({SPEC: PROGRAM.replace("Tax for 2026", "Tax")})
+    base = repo.commit("the program before the later year")
+    repo.script(SPEC, main=base)
+    base = repo.commit("the later year")
+    repo.write({SPEC: PROGRAM, RECORD: None})
+    assert repo.problems(base)
+    repo.write({SPEC: PROGRAM.replace("Tax for 2026", "Tax")})
+    assert repo.problems(base) == []
+
+
 def test_a_series_that_was_there_before_the_program_used_it_stays(repo) -> None:
     before = (repo.root / years.SERIES).read_text()
     repo.script()
@@ -365,7 +414,7 @@ def test_a_program_does_not_go_with_a_record_whose_commit_is_not_here(repo) -> N
     base = repo.commit("a record of an unknown commit")
     repo.write({SPEC: None, RECORD: None})
     (found,) = repo.problems(base)
-    assert "removes no program file" in found
+    assert "removing one has no way yet" in found
 
 
 def test_a_file_name_with_a_line_break_is_refused(repo) -> None:

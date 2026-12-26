@@ -12,12 +12,13 @@ about a later day is then an error.
   changes with the later period, for example a statute module with this year's
   credit;
 * **a yearly paper that no series declares.** A federal agency's paper gives an
-  amount from the first day of the old period and no end.
+  amount from a day in the old period and no end.
 
 It can't tell a copy from a coincidence, so equal is enough: an error with a
 reason is better than a wrong amount without one. It doesn't see an amount that
-a module computes, a copy that was wrong already, or a State's yearly amount
-that no series declares.
+a module computes, a copy that was wrong already, or a paper that starts before
+the old period. A State's amount that starts in the old period and has no end may
+hold for longer. ``state_amounts`` only lists those.
 
 The stops of a program stand, with their reasons, in the record that
 extend_program_years.py writes: ``.axiom/program-years/us/fiit/fy-2026.json``
@@ -214,8 +215,9 @@ def find_stops(
             if copies:
                 add(at, version, period.end, (copy[0] for copy in copies), _copied(copies, period.end))
             elif held and module.startswith("us:policies/"):
-                if join_tool._date(version["effective_from"], at) == period.start:
-                    add(at, version, period.end, held, _no_series(period))
+                first = join_tool._date(version["effective_from"], at)
+                if first >= period.start:
+                    add(at, version, period.end, held, _no_series(first, period.end))
     earlier = {stop["rule"]: stop for stop in recorded}
     for _, at, rule in outside:
         if at in earlier and at not in found:
@@ -237,11 +239,38 @@ def _copied(copies: list[tuple[Decimal, str, str]], end: dt.date) -> str:
     )
 
 
-def _no_series(period: join_tool.SeriesPeriod) -> str:
+def _no_series(first: dt.date, end: dt.date) -> str:
     return (
-        f"A yearly paper gives this amount from {long_date(period.start)}, without an end, and no "
-        f"series declares the paper. Nothing gives this rule an amount after {long_date(period.end)}."
+        f"A yearly paper gives this amount from {long_date(first)}, without an end, and no series "
+        f"declares the paper. Nothing gives this rule an amount after {long_date(end)}."
     )
+
+
+def printed_amounts(rule: Mapping[str, Any], version: Mapping[str, Any]) -> dict[Any, Decimal]:
+    """The amounts that a version states. In a formula only from 100 on; zero isn't one."""
+    held = {i: n for i, n in enumerate(held_amounts(rule, version)) if n >= LARGE}
+    return {row: n for row, n in (stated_amounts(rule, version) or held).items() if n}
+
+
+def state_amounts(
+    join: join_tool.Join | None,
+    all_series: Iterable[join_tool.Series],
+    scope: Iterable[str],
+    modules: Mapping[str, Mapping[str, Any]],
+) -> dict[str, tuple[str, ...]]:
+    """module#name -> amounts, for each State rule that starts in an old period and goes on."""
+    found: dict[str, tuple[str, ...]] = {}
+    if join is None:
+        return found
+    periods = [period for period, _ in _year_ends(join, all_series)]
+    for module in sorted(set(scope) - set(join.payloads)):
+        for at, rule in rules_of(module, modules[module]) if "-" in module.split(":")[0] else ():
+            for period in periods:
+                version = _goes_on(rule, period.end, at)
+                if version and join_tool._date(version["effective_from"], at) >= period.start:
+                    if amounts := printed_amounts(rule, version):
+                        found[at] = tuple(str(n) for n in dict.fromkeys(amounts.values()))
+    return found
 
 
 def _ended(payload: Mapping[str, Any], names: Mapping[str, dt.date], module: str) -> dict[str, Any]:
