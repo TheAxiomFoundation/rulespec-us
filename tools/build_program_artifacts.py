@@ -15,7 +15,8 @@ Modes:
                tools/known-broken-specs.txt fails (and if an allowlisted spec
                unexpectedly succeeds, say so, so the allowlist shrinks).
   (default)    build dist/: composed modules, stamped artifacts, manifest.json,
-               and the joined modules of a program with two fiscal years.
+               and the joined modules of a program with two fiscal years. The
+               files that an earlier build left there are removed.
 
 Requirements: `axiom_compose` importable, AXIOM_RULES_ENGINE_BIN pointing at an
 axiom-rules-engine binary, and this script running from (or given) the corpus
@@ -37,6 +38,7 @@ import sys
 import tarfile
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -353,8 +355,11 @@ def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if target in payloads:
             dated_rule_join.refuse_scalars_a_rewrite_changes(source)
-            destination.write_text(
-                yaml.safe_dump(dict(payloads[target]), sort_keys=False, width=4096)
+            # Bytes, because text would get the line ends of the building machine.
+            destination.write_bytes(
+                yaml.safe_dump(
+                    dict(payloads[target]), sort_keys=False, width=4096, encoding="utf-8"
+                )
             )
         else:
             shutil.copyfile(source, destination)
@@ -477,10 +482,19 @@ def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) ->
     return match.group(1) if match else "unknown"
 
 
+def exact_float(text: str) -> float:
+    """A JSON number with a point or an exponent, unless Python would round it."""
+    if Decimal(repr(float(text))) != Decimal(text):
+        raise RuntimeError(f"the program has a number that would be rounded: {text}")
+    return float(text)
+
+
 def stamp_provenance(artifact: Path, provenance: dict) -> None:
-    data = json.loads(artifact.read_text())
-    data.setdefault("metadata", {})["provenance"] = provenance
-    artifact.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n")
+    data = json.loads(artifact.read_bytes(), parse_float=exact_float)
+    if not isinstance(data.setdefault("metadata", {}), dict):
+        raise RuntimeError(f"{artifact.name}: metadata isn't an object")
+    data["metadata"]["provenance"] = provenance
+    artifact.write_bytes((json.dumps(data, indent=2, sort_keys=False) + "\n").encode())
 
 
 def load_allowlist(root: Path) -> set[str]:
@@ -545,6 +559,12 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+
+    # A program of an earlier build may be gone, or list one fiscal year now. The
+    # publish step takes the files by these patterns, so it would release its file.
+    for pattern in ("manifest.json", "*.compiled.json", "*.rulespec.yaml", "*.joined.tar"):
+        for left in dist.glob(pattern):
+            left.unlink()
 
     manifest_programs = []
     unexpected_failures: list[str] = []
@@ -669,7 +689,7 @@ def main() -> int:
         toolchain,
         artifact_schemas.pop() if artifact_schemas else EXPECTED_ARTIFACT_SCHEMA_VERSION,
     )
-    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (dist / "manifest.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
 
     if unexpected_successes:
         print(

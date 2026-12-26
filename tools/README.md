@@ -43,16 +43,24 @@ Rebuild a program from a release, in a clone that holds the manifest's
 ```bash
 gh release download program-artifacts-<shortsha> --dir release \
   --pattern manifest.json --pattern 'us-ca-snap.*'
+gh attestation verify release/manifest.json --repo TheAxiomFoundation/rulespec-us
 AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/rebuild_program.py us-ca-snap --release release
 ```
 
-This compiles the released YAML and compares the result with the released
-program, as JSON and without `metadata.provenance`. The modules come from that
-commit. For a program with two fiscal years, those that the build joined come
-from `*.joined.tar`: no commit holds them, and without them the YAML doesn't
+The second command checks that this repository's workflow wrote the manifest;
+the manifest has the sha256 of the program and of the archive. The last one
+compiles the released YAML, adds the released program's provenance, and compares
+the result with the released file byte for byte. The modules come from that
+commit. For a program with two fiscal years, those that the build joined
+come from `*.joined.tar`: no commit holds them, and without them the YAML doesn't
 give the released program. The manifest entry has the sha256 of the archive and
 of each module under `joined_modules`.
+
+The rebuild prints the engine's version, and as its revision
+`AXIOM_RULES_ENGINE_SHA` or else the HEAD of the checkout around it. The pinned
+engine, 0.1.2, doesn't report its revision, and that checkout may have moved since
+the engine was built, so build it anew if you aren't sure.
 
 ## One program, two fiscal years
 
