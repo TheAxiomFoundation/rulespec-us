@@ -4,7 +4,12 @@
 # standards, maximum benefits, deductions, utility allowances, shelter cap,
 # minimum allotment, and asset limits. This wrapper scopes that state appendix
 # with the federal SNAP baseline and publishes the dashboard-facing benefit
-# output.
+# output. Both outputs read the federal amounts, which cover fiscal 2027 from
+# October 2026; the appendix still has the FY 2026 ones.
+#
+# For a household that has an application in hand or is certified, and for a full
+# month. In the month of an application made after the 1st only a part is due, and
+# the program doesn't work it out (rulespec-us#2871).
 
 program: us-fl/snap
 period: 2026-01
@@ -12,9 +17,11 @@ period: 2026-01
 outputs:
   - snap_eligible
   - snap_benefit
+  - snap_open_for_no_benefit_due
 
-auto_gate_outputs:
+acknowledged_incomplete:
   - snap_eligible
+  - snap_open_for_no_benefit_due
 
 scope:
   federal:
@@ -28,6 +35,7 @@ scope:
     - regulations/7-cfr/273/9
     - regulations/7-cfr/273/9/d/6/iii
     - regulations/7-cfr/273/10
+    - regulations/7-cfr/273/11/c
     - regulations/7-cfr/273/24
     - regulations/7-cfr/275/23/d/1
     - regulations/7-cfr/275/23/d/2
@@ -50,13 +58,20 @@ scope:
     - statutes/7/2015/d/2/F
     - statutes/7/2015/e
     - statutes/7/2017/a
+    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
+    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
+    - policies/usda/fns/snap-fy2027-cola/page-3
+    - policies/usda/fns/snap-fy2027-cola/page-4
+    - policies/usda/fns/snap-fy2027-cola/page-5
+    - policies/usda/fns/snap-fy2027-cola/page-6
+    - policies/usda/fns/snap-fy2027-cola/page-7
 
   state:
     - policies/dcf/ess-program-policy-manual/appendix-a-1-food-assistance-income-eligibility-standards-and-deductions/page-1
 
 transformations:
   # Appendix A-1 keys every Florida table on the assistance group (AG) size,
-  # `assistance_group_size`; the federal FY 2026 tables key on `household_size`.
+  # `assistance_group_size`; the federal tables key on `household_size`.
   # Florida's AG is the members of the standard filing unit who meet
   # eligibility requirements, and disqualified members are left out of the
   # household size when benefits are determined (ESS 2210.0200, 2210.0312,
@@ -84,59 +99,137 @@ transformations:
     conditions:
       - snap_household_has_elderly_or_disabled_member
 
-  - pattern: all_of
+  # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
+  # members, because their income and savings count. They don't make the household
+  # eligible.
+  # Nor does a person who already takes part elsewhere this month: in another
+  # household, or with the same one in another county, project area or State
+  # (273.3(a)). No rule on file says this about a person, so the caller states it:
+  # "no" for a shelter resident whom 273.3(a) exempts.
+  - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
     entity: Person
     dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    conditions:
-      - snap_member_citizenship_or_alien_status_eligible
-      - snap_member_ssn_requirement_eligible
-      - snap_member_work_requirement_eligible
-      - snap_member_student_eligible
+    formula: |-
+      snap_member_citizenship_or_alien_status_eligible
+      and snap_member_ssn_requirement_eligible
+      and snap_member_work_requirement_eligible
+      and snap_member_student_eligible
+      and not snap_member_income_counted_in_entirety
+      and not member_already_participates_in_snap_elsewhere_this_month
 
-  - pattern: any_related
-    name: snap_eligible
+  # 7 USC 2012(j) counts every elderly or disabled person in the list of members, by
+  # this fact. A person who may not take part is no member (7 CFR 273.1(b)(7)): their
+  # age doesn't lift the cap on the shelter deduction (273.9(d)(6)(ii)). A person
+  # disqualified under 273.11(c)(1) keeps the household's deductions as they were.
+  - pattern: derived_formula
+    name: snap_member_is_elderly_or_disabled
     effective_from: '2026-01-01'
-    entity: Household
+    entity: Person
+    dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    relation: member_of_household
-    condition: snap_member_eligible
+    formula: |-
+      member_is_elderly_or_disabled
+      and (snap_member_eligible or snap_member_income_counted_in_entirety)
 
-  - pattern: any_of
-    name: snap_income_eligible
+  # The higher savings limit and the exemption from the gross income limit need an
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)).
+  - pattern: derived_formula
+    name: snap_eligible_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and snap_member_is_elderly_or_disabled
+
+  # A household with categorical status has no income limit and no savings limit
+  # (7 CFR 273.2(j)(2)(xi)). Everybody else has both (273.8, 273.9). Residence
+  # applies to all (273.3).
+  # Status and bars: 7 CFR 273.2(j)(2). Florida's own page (ESS manual 0200 page
+  # 4) isn't encoded. Its limit for the status that comes with the notice of TANF
+  # services is Appendix A-1's 200 percent, here on USDA's poverty line of the
+  # month: A-1's own dollar table has the amounts of October 2025.
+  # After a loss of eligibility through lottery or gambling winnings the status
+  # doesn't help that household until it has qualified again under the ordinary
+  # limits (273.11(r), ESS 1610.0584).
+  # If any member has moved out since, neither household is the one that lost it.
+  # No rule on file says this for Florida, so the caller states it.
+  # A household that is out as a whole gets nothing on either way in, whatever the
+  # reason: also one that a win put out and that hasn't applied again.
+  # Florida puts the whole household out for one, three or six months when its head
+  # fails a work rule, and denies a first application whose head refuses to register
+  # for work (ESS 1410.1915). Only the six months of a third failure are encoded, so
+  # the caller states both as a household that is out as a whole.
+  - pattern: derived_formula
+    name: snap_household_meets_the_eligibility_rules
     effective_from: '2026-01-01'
     entity: Household
     dtype: Judgment
     period: Month
-    source: axiom-programs/us-fl/snap/fy-2026 income-standard composition
-    conditions:
-      - snap_standard_income_eligible
+    source: us:statutes/7/2014
+    formula: |-
+      count_where(member_of_household, snap_member_eligible) > 0
+      and snap_household_state_resident
+      and not entire_household_disqualified_from_receiving_snap_benefits
+      and not entire_household_disqualified_for_workfare_noncompliance
+      and (
+        (
+          snap_regular_categorically_eligible
+          and not household_must_requalify_after_losing_eligibility_through_winnings
+          and (
+            snap_regular_categorical_pa_or_ssi_status
+            or snap_total_gross_income <= gross_income_limit_200_percent_rate * snap_net_income_limit_100_percent_fpl_48_states_dc
+          )
+        )
+        or (
+          snap_standard_net_income_eligible
+          and (
+            (
+              count_where(member_of_household, snap_eligible_member_is_elderly_or_disabled) > 0
+              and snap_financial_resources_within_limit
+            )
+            or (
+              snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
+              and snap_countable_financial_resources <= snap_asset_limit_other_households
+            )
+          )
+        )
+      )
 
-  - pattern: sum_terms
-    name: snap_countable_earned_income
+  # A household of three or more that is due nothing. The State may deny it, or keep
+  # it as eligible without benefits (7 CFR 273.10(e)(2)(iii)). Florida's manual
+  # doesn't say which.
+  # So the program can't tell: this entry says "yes", and the "no" of snap_eligible
+  # beside it isn't an answer. The benefit is 0 both ways.
+  - pattern: derived_formula
+    name: snap_open_for_no_benefit_due
     effective_from: '2026-01-01'
     entity: Household
-    dtype: Money
+    dtype: Judgment
     period: Month
-    unit: USD
-    source: axiom-programs/us-fl/snap/fy-2026 income composition
-    terms:
-      - snap_gross_monthly_earned_income
+    source: us:statutes/7/2014
+    formula: |-
+      snap_household_meets_the_eligibility_rules
+      and snap_calculated_monthly_allotment_before_minimums <= 0
+      and household_size > snap_minimum_benefit_household_size_limit
 
-  - pattern: sum_terms
-    name: snap_countable_unearned_income
+  - pattern: derived_formula
+    name: snap_eligible
     effective_from: '2026-01-01'
     entity: Household
-    dtype: Money
+    dtype: Judgment
     period: Month
-    unit: USD
-    source: axiom-programs/us-fl/snap/fy-2026 income composition
-    terms:
-      - snap_total_monthly_unearned_income
+    source: us:statutes/7/2014
+    formula: |-
+      snap_household_meets_the_eligibility_rules
+      and not snap_open_for_no_benefit_due
 
   - pattern: sum_terms
     name: snap_gross_monthly_income
@@ -147,8 +240,8 @@ transformations:
     unit: USD
     source: axiom-programs/us-fl/snap/fy-2026 income composition
     terms:
-      - snap_countable_earned_income
-      - snap_countable_unearned_income
+      - snap_gross_monthly_earned_income
+      - snap_total_monthly_unearned_income
 
   - pattern: sum_terms
     name: snap_monthly_household_income
@@ -159,8 +252,8 @@ transformations:
     unit: USD
     source: axiom-programs/us-fl/snap/fy-2026 income composition
     terms:
-      - snap_countable_earned_income
-      - snap_countable_unearned_income
+      - snap_gross_monthly_earned_income
+      - snap_total_monthly_unearned_income
 
   - pattern: sum_terms
     name: snap_total_allowable_shelter_expenses
