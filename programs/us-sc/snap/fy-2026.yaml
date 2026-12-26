@@ -12,6 +12,7 @@ acknowledged_incomplete:
 
 scope:
   federal:
+    - regulations/7-cfr/273/2/j
     - regulations/7-cfr/273/3
     - regulations/7-cfr/273/4
     - regulations/7-cfr/273/5
@@ -411,6 +412,9 @@ transformations:
   # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
   # members, because their income and savings count. They don't make the household
   # eligible.
+  # Nor does a person who already takes part in another household this month
+  # (273.3(a)). No rule on file says this about a person, so the caller states it:
+  # "no" for a shelter resident whom 273.3(a) exempts.
   - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
@@ -424,14 +428,40 @@ transformations:
       and snap_member_work_requirement_eligible
       and snap_member_student_eligible
       and not snap_member_income_counted_in_entirety
+      and not member_participates_in_another_household_this_month
+
+  # The higher savings limit and the exemption from the gross income limit need an
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)). The
+  # federal rule counts everybody in the list of members. The deductions keep its
+  # count.
+  - pattern: derived_formula
+    name: snap_eligible_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and snap_member_is_elderly_or_disabled
 
   # A household with categorical status has no income limit and no savings limit
   # (7 CFR 273.2(j)(2)(xi)). Everybody else has both (273.8, 273.9). Residence
   # applies to all (273.3).
-  # Status: SNAP manual 4.1 (page 44). Bars: 4.2 (page 45), 7 CFR 273.2(j)(2)(vii).
+  # Status: SNAP manual 4.1 (page 44). Bars: 7 CFR 273.2(j)(2)(vii). Page 45 has
+  # the primary informant's work sanction where the federal rule has the head's
+  # (273.1(d)(2)), and leaves out a failure of monthly reporting.
   # The 130 percent of 4.1 D is USDA's printed amount here. Page 44's own rule
   # multiplies a rounded poverty line that the caller has to state, and comes out
-  # under that amount for some sizes.
+  # under that amount for some sizes. 4.1 D also asks for the non-financial rules.
+  # They stand above, for both ways in.
+  # After a loss of eligibility through lottery or gambling winnings the status
+  # doesn't help until the household has qualified again under the ordinary limits
+  # (273.11(r), manual 14.11). Page 204 has a rule only for the first certification
+  # after the loss, so the caller states it.
+  # A household that is wholly disqualified or wholly in an institution gets nothing
+  # on either way in (page 45). Residents whom 273.1(b)(7)(vi) lets take part, as in
+  # a treatment center or a group home, aren't meant.
   - pattern: derived_formula
     name: snap_eligible
     effective_from: '2026-01-01'
@@ -442,6 +472,9 @@ transformations:
     formula: |-
       count_where(member_of_household, snap_member_eligible) > 0
       and snap_household_state_resident
+      and not entire_household_institutionalized
+      and not entire_household_disqualified_from_receiving_snap_benefits
+      and not entire_household_disqualified_for_workfare_noncompliance
       and (
         (
           (
@@ -451,9 +484,22 @@ transformations:
               and snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
             )
           )
-          and not household_prohibited_from_categorical_eligibility
+          and not snap_regular_categorical_disqualification_applies
+          and not household_lost_eligibility_due_to_substantial_lottery_or_gambling_winnings
         )
-        or (snap_standard_income_eligible and snap_financial_resources_within_limit)
+        or (
+          snap_standard_net_income_eligible
+          and (
+            (
+              count_where(member_of_household, snap_eligible_member_is_elderly_or_disabled) > 0
+              and snap_financial_resources_within_limit
+            )
+            or (
+              snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
+              and snap_countable_financial_resources <= snap_asset_limit_other_households
+            )
+          )
+        )
       )
 
   - pattern: sum_terms
