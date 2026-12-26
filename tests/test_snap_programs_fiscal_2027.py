@@ -1,9 +1,12 @@
-"""California's and New York's SNAP programs pay the federal amounts of the month's fiscal year.
+"""California's SNAP program pays the federal amounts of the month's fiscal year.
 
-rulespec-us#1394. The two program files keep their name, ``fy-2026.yaml``. They
-also list USDA's pages for fiscal 2027, and the build joins the two years by date
+rulespec-us#1394. The program file keeps its name, ``fy-2026.yaml``. It also
+lists USDA's pages for fiscal 2027, and the build joins the two years by date
 (tools/dated_rule_join.py). So September 2026 gets the fiscal 2026 amounts and
 October 2026 the new ones. The other States don't yet: see ``WAITING``.
+
+New York's program is ready for the new year and waits only for the validator.
+Its households are tested here as if its file listed the pages: see ``TESTED``.
 
 What stays last year's in October 2026, and is pinned here so that the repair
 shows up:
@@ -36,10 +39,12 @@ SEPTEMBER, OCTOBER, NEXT_SEPTEMBER = "2026-09", "2026-10", "2027-09"
 # These States still pay fiscal 2026 amounts from October 2026 (rulespec-us#1394).
 # When the reason is gone, list the pages in the program and take the State out here.
 WAITING = {
-    # Each has a waived module whose failure the validator checks by compiling it
+    # Each has a benefit calculation that the validator checks by compiling it
     # through the State's program. The pinned validator can't join two years by
-    # date, so with both years listed the waiver no longer matches.
-    "the pinned validator can't join two years": {"us-az", "us-co"},
+    # date, so with both years listed it stops at a duplicate parameter. New
+    # York's file then fails. Arizona's and Colorado's are waived for another
+    # failure, and their waivers no longer match.
+    "the pinned validator can't join two years": {"us-az", "us-co", "us-ny"},
     # They never ask for savings. The higher income limits would pay households
     # whose savings are over the limit.
     "the program doesn't test resources (rulespec-us#2871)": {
@@ -47,6 +52,9 @@ WAITING = {
     },
 }
 CURRENT = sorted(set(SPECS) - set().union(*WAITING.values()))
+# The States with households below. A State that waits is built as its program
+# will be: its file with the new years' pages added.
+TESTED = sorted({*CURRENT, "us-ny"})
 
 # USDA's amounts for the 48 States and D.C. that the arithmetic below uses:
 # rule, household size (None: one amount), fiscal 2026, fiscal 2027.
@@ -146,16 +154,17 @@ def program(tmp_path_factory: pytest.TempPathFactory, engine: str) -> Callable[.
     built: dict[tuple[str, bool], Path] = {}
 
     def artifact(state: str, first_year_only: bool = False) -> Path:
-        """The State's program, or the same one without the later years' modules."""
+        """The State's program with the later years' modules, or without them."""
         key = (state, first_year_only)
         if key not in built:
             out = tmp_path_factory.mktemp(state)
             item = specs[SPECS[state]]
-            if first_year_only:
+            if first_year_only or state not in CURRENT:
                 spec = yaml.safe_load(SPECS[state].read_text())
                 federal = [module for module in spec["scope"]["federal"] if module not in newer]
-                assert len(federal) == len(spec["scope"]["federal"]) - len(newer)
-                spec["scope"]["federal"] = federal
+                listed = len(spec["scope"]["federal"]) - len(federal)
+                assert listed == (len(newer) if state in CURRENT else 0)
+                spec["scope"]["federal"] = federal if first_year_only else federal + sorted(newer)
                 (out / "spec.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
                 item = dataclasses.replace(item, spec_path=out / "spec.yaml")
             built[key] = out / "program.compiled.json"
@@ -295,7 +304,7 @@ def _benefits(
     return found
 
 
-@pytest.mark.parametrize("state", CURRENT)
+@pytest.mark.parametrize("state", TESTED)
 def test_the_new_year_adds_no_question(program, state) -> None:
     # `_benefits` answers "no" or zero to a fact that a case doesn't state, so a
     # new question would pass unseen. A name that no rule in scope defines also
@@ -451,7 +460,8 @@ def test_a_household_before_and_after_october_1_2026(program, engine, state, cas
 
 
 def test_every_current_program_has_households() -> None:
-    assert {state for *_, states in CASES.values() for state in states} == set(CURRENT)
+    assert {state for *_, states in CASES.values() for state in states} == set(TESTED)
+    assert set(CURRENT) <= set(TESTED)
 
 
 @pytest.mark.xfail(strict=True, reason="the rule multiplies the rounded monthly 1,804 by 1.5, which gives 2,706")
@@ -462,7 +472,7 @@ def test_new_yorks_150_percent_limit_is_the_states_2705(program, engine) -> None
     assert _benefits(engine, program("us-ny"), "us-ny", 2, {"earned": 2706, "shelter": 1900}) == [0, 0, 0]
 
 
-@pytest.mark.parametrize("state", CURRENT)
+@pytest.mark.parametrize("state", TESTED)
 def test_no_program_answers_after_the_last_published_year(program, engine, state) -> None:  # noqa: F811
     # An open last version would go on paying fiscal 2027 amounts.
     with pytest.raises(RuntimeError, match="version at 2027-10-01"):
@@ -472,7 +482,7 @@ def test_no_program_answers_after_the_last_published_year(program, engine, state
 # --- what stays last year's in October 2026 -----------------------------------
 
 
-@pytest.mark.parametrize("state", CURRENT)
+@pytest.mark.parametrize("state", TESTED)
 def test_the_minimum_benefit_is_one_dollar_short_from_october(program, engine, state) -> None:  # noqa: F811
     # One person, 1,500 unearned. Net 1,291, then 1,283: both under the limit,
     # and 30% is more than the maximum allotment. So the minimum benefit is
