@@ -793,27 +793,22 @@ step overwrites it, so stage that record again, citing an open issue, in a third
 pull request. A consume pull request can't add one, because activating a
 `pending` record must leave none behind.
 
-# Table for a section that is encoded in parts
+# List for a section that is encoded in parts
 
-`section_coverage.py` lists the stored paragraphs of a section beside the rule
-file that holds them, "nothing to compute" or "open", and gives text that no
-paragraph row holds a line of its own. Paste its output into the pull request.
+`section_coverage.py` lists the stored rows of a section in the section's order
+and names beside each the rule files that cite it. Text of the section that no
+row holds has a line of its own. Below the table stand the `deferred_outputs`
+of these files as they are written there.
 
 ```bash
-python tools/section_coverage.py us/regulation/7/273/9 --corpus ../axiom-corpus --said said.txt
+python tools/section_coverage.py us/regulation/7/273/9 --corpus ../axiom-corpus
 ```
 
-`--corpus` is an axiom-corpus checkout, or a folder in that form, which holds
-the pinned release's selector, the section's row file and its lock. `said.txt`
-is the short list of paragraphs without a rule file, each with a state and a
-reason; the head of the script shows its form and the order in which a
-paragraph gets its state.
+`--corpus` is a folder in the form of an axiom-corpus checkout. It must hold the
+release that `.axiom/toolchain.toml` pins: the release object
+`releases/<name>/<content digest>.json`, and each row file of the section's
+jurisdiction and document class with its lock. The script checks all of them
+before it reads a row and stops with a sentence if one doesn't fit.
 
-A paragraph that only has the state of the one above it is left out. `--all`
-prints every stored row once. The exit code is 1 if a line has no state. If
-`axiom_encode` is installed, its own checks also compare the input and rule
-names of the section's files.
-
-The table shows where a rule file stands and what the file itself defers. It
-doesn't show that the file says the whole law of its paragraph; a reader has to
-compare the two.
+The list draws no conclusion. The exit code says only whether it could be made;
+whether the section is whole is for a person or a judge to say.
