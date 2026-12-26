@@ -42,7 +42,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import yaml
 
@@ -359,7 +359,8 @@ def spec_import_roots(spec) -> tuple[str, ...]:
 def module_file(root: Path, target: str) -> Path:
     """Where ``root`` holds a module. The build and the rebuild both ask here, so
     that no name leads out of a folder that they write."""
-    if not MODULE.fullmatch(target):
+    # On Windows "us:C:/x" would be a file on drive C.
+    if not MODULE.fullmatch(target) or PureWindowsPath(target.split(":", 1)[1]).drive:
         raise ValueError(f"{target!r} doesn't name a module")
     jurisdiction, path = target.split(":", 1)
     return root / jurisdiction / f"{path}.yaml"
@@ -565,6 +566,13 @@ def main() -> int:
     # modules into the artifact (observed: a legacy per-state repo resolving an
     # import the pinned corpus cannot). Neutral cwd keeps local builds
     # byte-identical to CI.
+    dist = (args.dist or args.root / "dist").resolve()
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if dist in (temporary, *temporary.parents):
+        raise SystemExit(
+            f"The temporary folder {temporary} is the output folder or inside it; nothing "
+            "was written. Give another folder with --dist, or set TMPDIR."
+        )
     with tempfile.TemporaryDirectory(prefix="program-artifacts-") as workdir:
         return build_all(args, Path(workdir))
 

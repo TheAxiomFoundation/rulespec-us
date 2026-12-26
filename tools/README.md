@@ -64,7 +64,7 @@ compose the YAML from the spec again.
 The modules come from that commit. For a program with two fiscal years, those that
 the build joined come from `*.joined.tar`: no commit holds them, and without them
 the YAML doesn't give the released program. The manifest entry has the sha256 of the
-program, of the YAML (`rulespec_sha256`) and, under `joined_modules`, of the archive
+program, of the YAML (`rulespec_sha256`, in releases since rulespec-us#4486) and, under `joined_modules`, of the archive
 and of each joined module.
 
 The engine's revision in a manifest, and the one that the rebuild prints, is

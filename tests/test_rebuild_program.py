@@ -388,6 +388,21 @@ def test_the_build_stops_unless_the_output_folder_is_new_or_empty(
     assert contents(tmp_path) == before
 
 
+@pytest.mark.parametrize("flags", [(), ("--check",)])
+@pytest.mark.parametrize("inside", ["", "tmp"])
+def test_the_output_folder_is_not_the_temporary_one(
+    stand_in, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: str, flags: tuple[str, ...]
+) -> None:
+    dist = tmp_path / "dist"
+    (dist / inside).mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(dist / inside))
+    before = contents(dist)
+    with pytest.raises(SystemExit) as stopped:
+        run_build(stand_in.root, dist, stand_in.engine, *flags)
+    assert "Give another folder with --dist, or set TMPDIR." in stopped.value.code
+    assert contents(dist) == before
+
+
 def test_a_file_that_comes_during_the_build_stays(stand_in, composer, tmp_path: Path) -> None:
     mine = tmp_path / "dist/us-small.rulespec.yaml"
     load = sys.modules["axiom_compose"].load_corpus_from_roots
@@ -836,7 +851,7 @@ def test_a_program_name_is_not_a_path(stand_in, copy: Path, name: str) -> None:
 
 @pytest.mark.parametrize("target", [
     "us:policies/../../x", "us:../x", "..:us/policies/x", "us:/policies/x", "/us:policies/x",
-    "us/policies:policies/x", "us:policies/.x", "us:policies/a\\x", "us:policies//x", "us:", "us", "",
+    "us/policies:policies/x", "us:policies/.x", "us:policies/a\\x", "us:policies//x", "us:", "us", "", "us:C:/x", "us:c:x",
 ])
 def test_a_module_name_that_could_lead_out_is_refused(target: str) -> None:
     with pytest.raises(ValueError, match="doesn't name a module"):
