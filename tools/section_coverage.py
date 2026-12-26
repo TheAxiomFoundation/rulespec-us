@@ -15,11 +15,9 @@ Nothing is guessed:
   row file must have its lock's SHA-256.
 * A rule file holds the paragraph where it stands
   (``us/regulations/7-cfr/273/11/c.yaml`` holds (c)), or, outside the section's
-  folder, the paragraph that its ``corpus_citation_path`` names. It holds the
-  whole paragraph with everything below it, except what its
-  ``deferred_outputs`` name: those paragraphs need a statement of their own. A
-  file without rules (``status: deferred`` and the like) holds nothing. The
-  file of the whole section is named above the table and holds nothing in it.
+  folder, the paragraph that its ``corpus_citation_path`` names. A file without
+  rules, or one that cites another section, holds nothing. The file of the
+  whole section is named above the table and holds nothing in it.
 * "nothing to compute" and "open" come only from the ``--said`` file, one
   paragraph a line, with a reason:
 
@@ -30,17 +28,30 @@ Nothing is guessed:
 
   ``(c)[1]`` is the first piece of (c)'s own text outside the paragraphs below
   it, ``[2]`` the second piece of the section's. The table prints these names.
-  Such a piece can also be held by a file, which the line then names.
+  Such a piece can also be held by the file of a paragraph, which the line then
+  names.
 
-A paragraph that is settled as a whole takes one line, and its own text outside
-the paragraphs below it another, because a lead-in or a closing sentence can
-bind the whole list. Otherwise the table goes down to the paragraphs below it,
-and each piece of its own text needs a statement too. ``--all`` prints every
-stored row. If the encoder (``axiom_encode``) can be imported, its own checks
-compare the input and rule names of the section's files with each other.
+The table is made in one walk from the section down, and each row gets one
+line. Its state is the first of these that exists:
 
-The exit code is 1 if a line has no statement, if a statement fits no line, or
-if two files clash; the reasons stand below the table.
+1. its own rule file;
+2. its own line in the ``--said`` file;
+3. the state of the paragraph above it, "with (c)". A row that the file above
+   it defers, or whose own file holds nothing, doesn't get this state. It needs
+   a line in the ``--said`` file;
+4. "in parts", if something is said about a row or a piece below it. Then each
+   of those needs a state. Otherwise the row counts as not settled.
+
+A row that only has the state of the paragraph above it is left out, unless
+``--all`` asks for every stored row. The pieces of a printed row's own text are
+always printed, because a lead-in or a closing sentence can bind the whole list.
+
+If the encoder (``axiom_encode``) can be imported, its own checks compare the
+input and rule names of the section's files with each other.
+
+The exit code is 1 if a line has no state, a line of the ``--said`` file fits
+nothing, a file belongs to or defers a paragraph without a stored row, or two
+files clash. The reasons stand below the table.
 """
 
 from __future__ import annotations
@@ -53,10 +64,21 @@ import shutil
 import sys
 import tempfile
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
+
+import yaml
 
 ROOTS = {"regulations": "regulation", "statutes": "statute", "policies": "policy"}
 STATES = {"open": "**open**", "nothing": "nothing to compute"}
+UNSAID = "NOTHING SAID"
+LIMITS = """**What this table doesn't prove**
+
+It shows that a named rule file has rules and stands at the paragraph or cites
+it, and it names what the file itself defers. It doesn't show that the file
+says the whole law of the paragraph, or says it right. That takes a reader who
+compares the two."""
 
 
 def place_of(relative: str) -> str:
@@ -67,28 +89,75 @@ def place_of(relative: str) -> str:
     return "/".join([parts[0], ROOTS[parts[1]], parts[2].removesuffix("-cfr"), *parts[3:]])
 
 
-def module_facts(text: str) -> tuple[str | None, list[str], str | None]:
-    """A rule file's own citation, deferred outputs and module status."""
-
-    def below(key: str, source: str, indent: str) -> str:
-        found = re.search(rf"(?m)^{indent}{key}:[ ]*\n((?:(?:{indent}[ -].*)?\n)*)", source)
-        return found[1] if found else ""
-
-    module = below("module", text + "\n", "")
-    cited = re.search(
-        r"(?m)^    corpus_citation_path: *['\"]?([^\s'\"]+)",
-        below("source_verification", module, "  "),
-    )
-    status = re.search(r"(?m)^  status: *['\"]?([^\s'\"]+)", module)
-    deferred = re.findall(
-        r"(?m)^ +(?:- +)?output: *(?:>-?\n +)?['\"]?([^\s'\"]+)",
-        below("deferred_outputs", module, "  "),
-    )
-    return cited and cited[1], deferred, status and status[1]
-
-
 def label(path: str, section: str) -> str:
     return "".join(f"({part})" for part in path[len(section) + 1 :].split("/") if part)
+
+
+def within(path: str, above: str) -> bool:
+    return path == above or path.startswith(above + "/")
+
+
+class RuleFile(NamedTuple):
+    """One rule file of the section."""
+
+    name: str
+    #: The paragraph where it stands or, from outside the section's folder, that it cites.
+    place: str
+    #: Its deferred outputs, each with the paragraph that the output names.
+    deferred: tuple[tuple[str, str], ...]
+    #: Why it holds nothing, or "".
+    empty: str
+
+
+def read_rule_file(name: str, text: str, section: str) -> RuleFile | None:
+    """The file's facts, or ``None`` if it isn't a file of the section."""
+    try:
+        payload = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise SystemExit(f"{name} can't be read as YAML: {error}") from None
+    payload = payload if isinstance(payload, dict) else {}
+    module = payload.get("module") or {}
+    cited = (module.get("source_verification") or {}).get("corpus_citation_path")
+    place = place_of(name)
+    elsewhere = False
+    if within(place, section):
+        elsewhere = bool(cited) and not within(place, cited)
+    elif cited and within(cited, section):
+        place = cited
+    else:
+        return None
+    outputs = [
+        item.get("output") if isinstance(item, dict) else item
+        for item in module.get("deferred_outputs") or []
+    ]
+    if not all(isinstance(output, str) and output for output in outputs):
+        raise SystemExit(f"{name} has a deferred output without a name")
+    empty = ""
+    if module.get("status"):
+        empty = f"has the status {module['status']}"
+    elif not payload.get("rules"):
+        empty = "has no rules"
+    elif elsewhere:
+        empty = f"cites {cited}"
+    deferred = ((o, place_of(o.split("#")[0].replace(":", "/", 1))) for o in outputs)
+    return RuleFile(name, place, tuple(deferred), empty)
+
+
+def section_files(texts: Iterable[tuple[str, str]], section: str) -> list[RuleFile]:
+    """The section's rule files among ``(path, text)`` pairs of a checkout."""
+    found = (read_rule_file(name, text, section) for name, text in texts)
+    return [file for file in found if file]
+
+
+def candidate_texts(root: Path, section: str) -> Iterable[tuple[str, str]]:
+    """The rule files of the checkout that can belong to the section."""
+    for path in sorted((root / section.split("/")[0]).rglob("*.yaml")):
+        name = path.relative_to(root).as_posix()
+        if name.endswith(".test.yaml") or name.split("/")[1] not in {*ROOTS, "legislation"}:
+            continue
+        text = path.read_text("utf-8")
+        if within(place_of(name), section) or section in text:
+            yield name, text
 
 
 def read_rows(corpus: Path, release: str, section: str) -> tuple[dict, list[str]]:
@@ -157,143 +226,148 @@ def spans(rows: dict, section: str) -> dict[str, tuple[int, int]]:
     return out
 
 
-def section_files(root: Path, section: str) -> tuple[dict[str, list], list[str]]:
-    """Paragraph -> its rule files, each with (file, deferred outputs, status); and problems."""
-    files: dict[str, list] = {}
-    problems = []
-    for path in sorted((root / section.split("/")[0]).rglob("*.yaml")):
-        relative = path.relative_to(root).as_posix()
-        if relative.endswith(".test.yaml") or relative.split("/")[1] not in {*ROOTS, "legislation"}:
-            continue
-        place, text = place_of(relative), path.read_text("utf-8")
-        inside = (place + "/").startswith(section + "/")
-        if not inside and section not in text:
-            continue
-        cited, deferred, status = module_facts(text)
-        if inside and cited and not (place + "/").startswith(cited + "/"):
-            problems.append(f"`{relative}` stands at {place} but cites {cited}")
-        if inside or (cited and (cited + "/").startswith(section + "/")):
-            files.setdefault(place if inside else cited, []).append((relative, deferred, status))
-    return files, problems
+class Given(NamedTuple):
+    """What a paragraph gives to its own text and to the rows below it."""
+
+    state: str
+    #: The rows below it that its rule file defers, and whose file that is.
+    left_out: frozenset[str] = frozenset()
+    holder: str = ""
 
 
 class Table:
-    def __init__(self, rows: dict, files: dict, said: dict, section: str, everything: bool) -> None:
-        self.rows, self.files, self.said, self.section = rows, files, said, section
-        self.everything, self.body, self.spans = (
-            everything,
-            rows[section]["body"] or "",
-            spans(rows, section),
-        )
+    """The lines ``(name, text, length, state)`` of a section, and what isn't settled."""
+
+    def __init__(
+        self,
+        rows: dict,
+        files: list[RuleFile],
+        said: dict[str, tuple[str, str]],
+        section: str,
+        everything: bool = False,
+    ) -> None:
+        self.said, self.section, self.everything = said, section, everything
+        self.body, self.spans = rows[section]["body"] or "", spans(rows, section)
+        self.files: dict[str, list[RuleFile]] = {}
+        for file in files:
+            self.files.setdefault(file.place, []).append(file)
+        self.below: dict[str, list[str]] = {}
+        for path in sorted(rows, key=lambda p: self.spans[p]):
+            if path != section:
+                self.below.setdefault(path.rsplit("/", 1)[0], []).append(path)
+        # The rows of which a file or the list says something, itself or of its own text.
+        self.pieces = {self.path(name) for name in said if name.endswith("]")}
+        self.named = {*self.files, *self.pieces, *map(self.path, said)}
         self.lines: list[tuple[str, str, int, str]] = []
         self.problems: list[str] = []
         self.used: set[str] = set()
+        self.parts(section, None)
+        self.problems += [
+            f"{name} stands in the list, but the table has no such line"
+            for name in said
+            if name not in self.used
+        ]
+        for file in files:
+            if file.place not in rows:
+                self.problems.append(
+                    f"`{file.name}` belongs to {label(file.place, section)}, "
+                    "which has no stored row"
+                )
+            self.problems += [
+                f"`{file.name}` defers `{output}`, but {label(place, section)} has no stored row"
+                for output, place in file.deferred
+                if within(place, section) and place not in rows
+            ]
+
+    def path(self, name: str) -> str:
+        """The row of ``(c)(1)`` or ``(c)(1)[2]``."""
+        return "/".join([self.section, *re.findall(r"\(([^()]+)\)", name)])
 
     def add(self, name: str, text: str, state: str) -> None:
         words = " ".join(text.split())
         if len(words) > 90:
             words = f"{words[:60].rstrip()} … {words[-25:].lstrip()}"
-        self.lines.append((name, words.replace("|", "\\|"), len(text), state))
+        self.lines.append((name, words, len(text), state))
 
-    def statement(self, name: str, *, piece: bool = False) -> str | None:
-        state, reason = self.said.get(name, (None, ""))
-        if state is None:
+    def statement(self, name: str, *, piece: bool = False) -> tuple[str, str] | None:
+        """The list's state for ``name``, without and with its reason."""
+        if name not in self.said:
             return None
         self.used.add(name)
+        state, reason = self.said[name]
+        # The file of the whole section holds nothing, so it can't hold a piece either.
+        holding = {
+            f.name
+            for p, held in self.files.items()
+            for f in held
+            if p != self.section and not f.empty
+        }
         if state in STATES:
-            return f"{STATES[state]}: {reason}"
-        known = {f for held in self.files.values() for f, _, status in held if status is None}
-        if not piece or state not in known:
-            self.problems.append(
-                f"{name}: `{state}` is neither open, nothing nor a rule file of the section"
-            )
-        return f"`{state}`: {reason}"
+            return STATES[state], f"{STATES[state]}: {reason}"
+        if piece and state in holding:
+            return f"`{state}`", f"`{state}`: {reason}"
+        allowed = "open, nothing nor the rule file of a paragraph" if piece else "open nor nothing"
+        self.problems.append(f"{name}: `{state}` is neither {allowed}")
+        return None
 
-    def below(self, path: str) -> list[str]:
-        """The files that stand below ``path``."""
-        return [
-            f"`{f}`"
-            for p in sorted(self.files)
-            if p.startswith(path + "/")
-            for f, _, _ in self.files[p]
-        ]
-
-    def walk(self, path: str, held: str | None = None) -> None:
-        name = label(path, self.section)
-        text = self.body[slice(*self.spans[path])]
-        if held:
-            self.add(name, text, held)
-            return self.parts(path, held)
-        real = [(f, deferred) for f, deferred, status in self.files.get(path, []) if status is None]
-        stated = None if path == self.section else self.statement(name)
-        more = f"; below it {', '.join(self.below(path))}" if self.below(path) else ""
-        if real and path != self.section:
-            if stated:
-                self.problems.append(
-                    f"{name} has a rule file and also stands in the list as: {stated}"
-                )
-            deferred = [d for _, names in real for d in names]
-            here = [
-                d.split("#")[-1]
-                for d in deferred
-                if place_of(d.split("#")[0].replace(":", "/", 1)) == path
-            ]
-            note = f"; it defers {', '.join(f'`{d}`' for d in here)}" if here else ""
-            self.add(name, text, ", ".join(f"`{f}`" for f, _ in real) + note + more)
-            self.parts(path, f"with {name}")
-            for place in sorted(
-                {place_of(d.split("#")[0].replace(":", "/", 1)) for d in deferred} - {path}
-            ):
-                if place.startswith(path + "/"):
-                    self.deferred(place, name)
-        elif stated:
-            self.add(name, text, stated + more)
-            self.parts(path, f"with {name}")
-        elif (
-            path == self.section
-            or more
-            or any(k.startswith((name + "(", name + "[")) for k in self.said)
-        ):
-            if path != self.section:
-                self.add(name, text, "in parts:")
-            self.parts(path)
-        else:
-            self.unsaid(name, text)
-
-    def deferred(self, place: str, holder: str) -> None:
-        """A paragraph that the file of a paragraph above it leaves out."""
-        name = label(place, self.section)
-        text = self.body[slice(*self.spans[place])] if place in self.spans else ""
-        real = [f"`{f}`" for f, _, status in self.files.get(place, []) if status is None]
-        stated = ", ".join(real) or self.statement(name)
-        if stated:
-            self.add(name, text, f"{stated} (left out by the file of {holder})")
-        else:
-            self.unsaid(name, text, f", and the file of {holder} leaves it out")
-
-    def unsaid(self, name: str, text: str, why: str = "") -> None:
-        self.add(name, text, "NOTHING SAID")
-        self.problems.append(f"{name}: no rule file, and the list doesn't name it{why}")
-
-    def parts(self, path: str, held: str | None = None) -> None:
-        """The paragraphs below ``path`` and its own text between them, in the order of the text."""
-        below = [p for p in self.spans if p.rsplit("/", 1)[0] == path and p != self.section]
+    def parts(self, path: str, given: Given | None) -> None:
+        """The own text of ``path`` and the rows below it, in the order of the text."""
+        rows = self.below.get(path, [])
         at, end = self.spans[path]
         count = 0
-        for child in [*sorted(below, key=lambda p: self.spans[p]), None]:
+        for child in [*rows, None]:
             start, stop = self.spans[child] if child else (end, end)
-            piece = self.body[at:start].strip(" \n\t|")
-            if piece and (below or path == self.section):
+            text = self.body[at:start].strip(" \n\t|")
+            if text and (rows or path == self.section):
                 count += 1
-                name = f"{label(path, self.section)}[{count}]"
-                stated = self.statement(name, piece=True) or held
-                if stated:
-                    self.add(name, piece, stated)
-                else:
-                    self.unsaid(name, piece)
-            if child and (self.everything or not held):
-                self.walk(child, held)
+                self.piece(f"{label(path, self.section)}[{count}]", text, given)
+            if child and self.printed(child, given):
+                self.parts(child, self.row(child, given))
             at = max(at, stop)
+
+    def printed(self, path: str, given: Given | None) -> bool:
+        """Whether a row says more than the state of the paragraph above it."""
+        if self.everything or not given:
+            return True
+        return any(within(p, path) for p in self.named | given.left_out)
+
+    def piece(self, name: str, text: str, given: Given | None) -> None:
+        stated = self.statement(name, piece=True)
+        if not stated and not given:
+            self.problems.append(f"{name}: the list doesn't name it")
+        self.add(name, text, stated[1] if stated else given.state if given else UNSAID)
+
+    def row(self, path: str, given: Given | None) -> Given | None:
+        """Add the row's line. Return what the row gives to its own text and the rows below it."""
+        name, files = label(path, self.section), self.files.get(path, [])
+        holding, stated = [f for f in files if not f.empty], self.statement(name)
+        notes = [f"`{f.name}` stands here but {f.empty}" for f in files if f.empty]
+        if given and path in given.left_out:
+            notes.append(f"the file of {given.holder} leaves it out")
+        if notes:
+            given = None
+        if holding:
+            if stated:
+                self.problems.append(f"{name} has a rule file and also stands in the list")
+            deferred = [item for f in holding for item in f.deferred]
+            left_out = frozenset(place for _, place in deferred if place.startswith(path + "/"))
+            here = [f"`{output}`" for output, place in deferred if place not in left_out]
+            if here:
+                notes.append(f"it defers {', '.join(here)}")
+            state = ", ".join(f"`{f.name}`" for f in holding)
+            gives = Given(f"with {name}", left_out, name)
+        elif stated:
+            state, gives = stated[1], Given(f"{stated[0]}, with {name}")
+        elif given:
+            state, gives = given.state, given
+        elif path in self.pieces or any(p.startswith(path + "/") for p in self.named):
+            state, gives = "in parts", None
+        else:
+            state, gives = UNSAID, Given(f"{UNSAID}, with {name}")
+            why = ["no rule file, and the list doesn't name it", *notes]
+            self.problems.append(f"{name}: {'; '.join(why)}")
+        self.add(name, self.body[slice(*self.spans[path])], "; ".join([state, *notes]))
+        return gives
 
 
 def name_clashes(root: Path, section: str, files: list[str]) -> tuple[str, list[str]]:
@@ -304,22 +378,30 @@ def name_clashes(root: Path, section: str, files: list[str]) -> tuple[str, list[
     except ImportError:
         return "Names of inputs and rules: not compared, `axiom_encode` isn't installed here.", []
     clashes = []
-    home = section.split("/")[0]
+    home = root / section.split("/")[0]
     with tempfile.TemporaryDirectory() as folder:
         # The rule-name check reads every file of a checkout; the section's own files are enough.
-        copy = (
-            Path(folder).resolve() / root.name
-            if root.name.startswith("rulespec-")
-            else Path(folder).resolve() / "rulespec-us"
-        )
+        name = root.name if root.name.startswith("rulespec-") else "rulespec-us"
+        copy = Path(folder).resolve() / name
         for name in files:
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / name, copy / name)
         for name in files:
             text = (root / name).read_text("utf-8")
-            found = pipeline.find_child_fragment_reencoding_issues(
-                text, rules_file=root / name, policy_repo_path=root / home
-            )
+            # The input check runs in the checkout, because it looks up imports there. It reads
+            # every file below ``name``; what it says about a file of another section is left out.
+            others = [
+                f"`{path.relative_to(home).as_posix()}`"
+                for path in (root / name).with_suffix("").rglob("*.yaml")
+                if path.relative_to(root).as_posix() not in files
+            ]
+            found = [
+                issue
+                for issue in pipeline.find_child_fragment_reencoding_issues(
+                    text, rules_file=root / name, policy_repo_path=home
+                )
+                if not any(other in str(issue) for other in others)
+            ]
             found += [
                 issue
                 for issue in pipeline.find_upstream_placement_issues(text, rules_file=copy / name)
@@ -334,16 +416,16 @@ def name_clashes(root: Path, section: str, files: list[str]) -> tuple[str, list[
     )
 
 
-def read_said(path: Path | None) -> dict[str, tuple[str, str]]:
+def read_said(text: str) -> dict[str, tuple[str, str]]:
     said: dict[str, tuple[str, str]] = {}
-    for number, line in enumerate(path.read_text("utf-8").splitlines() if path else [], 1):
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split(None, 2)
         if len(fields) < 3 or not re.fullmatch(r"(?:\([^()\s]+\))*(?:\[\d+\])?", fields[0]):
-            raise SystemExit(f"{path}, line {number}: expected a paragraph, a state and a reason")
+            raise SystemExit(f"The list, line {number}: expected a paragraph, a state and a reason")
         if fields[0] in said:
-            raise SystemExit(f"{path}, line {number}: {fields[0]} stands there twice")
+            raise SystemExit(f"The list, line {number}: {fields[0]} stands there twice")
         said[fields[0]] = (fields[1], fields[2].strip())
     return said
 
@@ -361,44 +443,27 @@ def main(argv: list[str] | None = None) -> int:
     section, root = args.section.strip("/"), args.root.resolve()
     pin = tomllib.loads((root / ".axiom/toolchain.toml").read_text("utf-8"))["toolchain"]
     rows, notes = read_rows(args.corpus, pin["axiom_corpus_release"], section)
-    files, problems = section_files(root, section)
-    said = read_said(args.said)
+    files = section_files(candidate_texts(root, section), section)
+    said = read_said(args.said.read_text("utf-8")) if args.said else {}
     table = Table(rows, files, said, section, args.all)
-    table.walk(section)
-    problems += table.problems
-    problems += [
-        f"{name} stands in the list, but the table has no such line"
-        for name in said
-        if name not in table.used
-    ]
-    problems += [
-        f"`{f}` stands at {label(p, section)}, which has no stored row"
-        for p in files
-        if p not in rows
-        for f, _, _ in files[p]
-    ]
-    problems += [
-        f"`{f}` has the status {status}: it holds nothing"
-        for held in files.values()
-        for f, _, status in held
-        if status
-    ]
-    names, clashes = name_clashes(
-        root, section, sorted({f for held in files.values() for f, _, _ in held})
-    )
+    names, clashes = name_clashes(root, section, sorted(file.name for file in files))
     print(f"### `{section}`: {len(rows) - 1} stored paragraphs, {len(table.body):,} characters\n")
     print(f"Release `{pin['axiom_corpus_release']}`: {'; '.join(notes)}.")
-    whole = [f"`{f}`" for f, _, _ in files.get(section, [])]
-    print(f"Files of the whole section, not counted below: {', '.join(whole) or 'none'}.\n")
-    print("`(x)[1]` is the first piece of (x)'s own text, outside the paragraphs below it.\n")
-    print("| Paragraph | Text | Characters | Held by |\n| --- | --- | ---: | --- |")
+    whole = [f"`{file.name}`" for file in files if file.place == section]
+    print(f"Files of the whole section, which hold nothing here: {', '.join(whole) or 'none'}.\n")
+    print("`(x)[1]` is the first piece of (x)'s own text, outside the paragraphs below it.")
+    if not args.all:
+        print("Rows that only have the state of the paragraph above them are left out.")
+    print("\n| Paragraph | Text | Characters | Held by |\n| --- | --- | ---: | --- |")
     for name, words, length, state in table.lines:
-        print(f"| {name} | {words} | {length:,} | {state} |")
+        cells = (name, words, f"{length:,}", state)
+        print(f"| {' | '.join(cell.replace('|', chr(92) + '|') for cell in cells)} |")
     print(f"\n{names}")
-    for heading, items in (("Name clashes", clashes), ("Not settled", problems)):
+    for heading, items in (("Name clashes", clashes), ("Not settled", table.problems)):
         if items:
             print(f"\n**{heading}**\n\n" + "\n".join(f"- {item}" for item in items))
-    return 1 if clashes or problems else 0
+    print(f"\n{LIMITS}")
+    return 1 if clashes or table.problems else 0
 
 
 if __name__ == "__main__":

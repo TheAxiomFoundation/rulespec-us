@@ -795,8 +795,8 @@ pull request. A consume pull request can't add one, because activating a
 
 # Table for a section that is encoded in parts
 
-`section_coverage.py` lists every stored paragraph of a section beside the rule
-file that holds it, "nothing to compute" or "open", and gives text that no
+`section_coverage.py` lists the stored paragraphs of a section beside the rule
+file that holds them, "nothing to compute" or "open", and gives text that no
 paragraph row holds a line of its own. Paste its output into the pull request.
 
 ```bash
@@ -806,6 +806,14 @@ python tools/section_coverage.py us/regulation/7/273/9 --corpus ../axiom-corpus 
 `--corpus` is an axiom-corpus checkout, or a folder in that form, which holds
 the pinned release's selector, the section's row file and its lock. `said.txt`
 is the short list of paragraphs without a rule file, each with a state and a
-reason; the head of the script shows its form. The exit code is 1 if a line has
-no statement. If `axiom_encode` is installed, its own checks also compare the
-input and rule names of the section's files.
+reason; the head of the script shows its form and the order in which a
+paragraph gets its state.
+
+A paragraph that only has the state of the one above it is left out. `--all`
+prints every stored row once. The exit code is 1 if a line has no state. If
+`axiom_encode` is installed, its own checks also compare the input and rule
+names of the section's files.
+
+The table shows where a rule file stands and what the file itself defers. It
+doesn't show that the file says the whole law of its paragraph; a reader has to
+compare the two.
