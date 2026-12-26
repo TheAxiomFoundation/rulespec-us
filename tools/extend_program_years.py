@@ -11,7 +11,8 @@ written to ``--out`` (by default the repository). The same commit and arguments
 give the same bytes. It writes up to three files:
 
 * ``.axiom/dated-rule-series.json``: for each ``--join OLD NEW`` one more yearly
-  series, derived from the two files;
+  series, derived from the two files. Where the later paper has the old file's
+  amounts in several files, ``NEW`` is all of them;
 * the program file: every module of the later periods of each series that the
   program reaches, through its imports too, at the end of the list for their
   jurisdiction, with one comment above them;
@@ -39,7 +40,7 @@ name the issue that covers it. There are two kinds:
 copy of this script that the base has. It has two parts. ``problems``: for
 every program file or record that a change touches, it runs the script again at
 the commit that the record names, and refuses the change if one byte differs. A
-new series entry is derived again from the change's own two files. So whatever
+new series entry is derived again from the change's own files. So whatever
 the base has is still there, unless the script itself writes something else. The
 one other change that passes gives the later year up: back to the last program
 file on main that had none, without a record.
@@ -326,12 +327,15 @@ def _and(words: Sequence[str]) -> str:
     return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
 
 
-def _source(module: str, payload: Mapping, start: dt.date, end: dt.date) -> str:
-    stated = (payload.get("module") or {}).get("source_verification") or {}
-    paths = stated.get("corpus_citation_paths") or [stated.get("corpus_citation_path")]
-    if not all(isinstance(path, str) and path for path in paths):
-        raise YearsError(f"{module} doesn't say which source page it encodes")
-    return f"{_and(paths)}: {stop_tool.long_date(start)} to {stop_tool.long_date(end)}"
+def _source(files: Sequence[str], modules: Mapping[str, Mapping], start: dt.date, end: dt.date) -> str:
+    pages: list[str] = []
+    for module in files:
+        stated = (modules[module].get("module") or {}).get("source_verification") or {}
+        paths = stated.get("corpus_citation_paths") or [stated.get("corpus_citation_path")]
+        if not all(isinstance(path, str) and path for path in paths):
+            raise YearsError(f"{module} doesn't say which source page it encodes")
+        pages += paths
+    return f"{_and(pages)}: {stop_tool.long_date(start)} to {stop_tool.long_date(end)}"
 
 
 def _agency(module: str) -> str:
@@ -356,58 +360,67 @@ def _refuse_a_second_file(
                     raise YearsError(f"{rule['name']} is in {own} and in {path}; the script picks none")
 
 
-def series_entry(old: str, new: str, tree: Tree, modules: Mapping[str, Mapping]) -> dict[str, Any]:
-    """The series of two files whose rules have the same names and follow each other."""
-    require_signed(tree, new)
-    if _agency(old) != _agency(new):
-        raise YearsError(f"{old} and {new} are from two agencies")
-    rules = [
-        {rule["name"]: rule for rule in join_tool._rules(modules[module])} for module in (old, new)
-    ]
-    joined = {name for name in rules[0] if name in rules[1]}
-    if not joined:
-        raise YearsError(f"{old} and {new} have no rule name in common")
-    before, stated = _one_period(sorted(joined), rules[0], old)
-    start, end = _one_period(sorted(joined), rules[1], new)
+def series_entry(old: str, new: Sequence[str], tree: Tree, modules: Mapping[str, Mapping]) -> dict[str, Any]:
+    """The series of an old file and the later files that have its rule names anew."""
+    named = {rule["name"]: rule for rule in join_tool._rules(modules[old])}
+    joined: set[str] = set()
+    periods: dict[tuple[dt.date, dt.date | None], str] = {}
+    for module in new:
+        require_signed(tree, module)
+        if _agency(old) != _agency(module):
+            raise YearsError(f"{old} and {module} are from two agencies")
+        later = {rule["name"]: rule for rule in join_tool._rules(modules[module])}
+        common = named.keys() & later.keys()
+        if not common:
+            raise YearsError(f"{old} and {module} have no rule name in common")
+        periods.setdefault(_one_period(sorted(common), later, module), module)
+        joined |= common
+    if len(periods) != 1:
+        shown = ", ".join(f"{module} {start} to {end}" for (start, end), module in periods.items())
+        raise YearsError(f"the later files are for different periods: {shown}")
+    ((start, end), first) = next(iter(periods.items()))
+    before, stated = _one_period(sorted(joined), named, old)
     if end is None:
-        raise YearsError(f"{new} doesn't state the last day of its year")
+        raise YearsError(f"{first} doesn't state the last day of its year")
     if _year_later(before) != start or _year_later(start) != end + _DAY:
         raise YearsError(f"{before} and {start} to {end} aren't two years that follow each other")
     if stated not in (None, start - _DAY):
-        raise YearsError(f"{old} ends on {stated}, and {new} starts on {start}")
+        raise YearsError(f"{old} ends on {stated}, and {first} starts on {start}")
     _refuse_a_second_file(tree, old, joined, before, start - _DAY)
-    _refuse_a_second_file(tree, new, joined, start, end)
-    carried = _carried([name for name in rules[0] if name not in joined], joined, rules[0], old)
+    for module in new:
+        own = {rule["name"] for rule in join_tool._rules(modules[module])}
+        _refuse_a_second_file(tree, module, joined & own, start, end)
+    carried = _carried([name for name in named if name not in joined], joined, named, old)
     entry = {
         "id": f"{_agency(old)}-{old.rsplit('/', 1)[1]}",
         "periods": [
             {
                 "from": before.isoformat(),
                 "to": (start - _DAY).isoformat(),
-                "source": _source(old, modules[old], before, start - _DAY),
+                "source": _source([old], modules, before, start - _DAY),
                 "modules": [old],
                 **({"carried_forward": carried} if carried else {}),
             },
             {
                 "from": start.isoformat(),
                 "to": end.isoformat(),
-                "source": _source(new, modules[new], start, end),
-                "modules": [new],
+                "source": _source(new, modules, start, end),
+                "modules": list(new),
             },
         ],
     }
     # The join compares kinds, units, index, keys and dates, and has the last word.
     series = join_tool.parse_series({"format": join_tool.SERIES_FORMAT, "series": [entry]})
-    join_tool.join_dated_rules(series, (old, new), {m: modules[m] for m in (old, new)})
+    join_tool.join_dated_rules(series, (old, *new), {m: modules[m] for m in (old, *new)})
     return entry
 
 
-def with_series(text: str, pairs: Iterable[tuple[str, str]], tree: Tree) -> str:
+def with_series(text: str, pairs: Iterable[Sequence[str]], tree: Tree) -> str:
     """The series file with one more entry for each pair, in the order of the ids."""
     modules = Modules(tree)
     document = json.loads(text)
     entries = document["series"]
-    for old, new in pairs:
+    for old, *new in pairs:
         entry = series_entry(old, new, tree, modules)
         place = bisect.bisect_left([other["id"] for other in entries], entry["id"])
         entries.insert(place, entry)
@@ -775,16 +788,16 @@ def _same(path: str, written: str | None, found: str | None) -> list[str]:
     return [f"{path}, line {line + 1}: the script writes {shown[0]!r}, the change has {shown[1]!r}"]
 
 
-def _pairs(base: str, head: str) -> list[tuple[str, str]]:
-    """The two files of each series entry that ``base`` lacks."""
+def _pairs(base: str, head: str) -> list[tuple[str, ...]]:
+    """The old file and the later ones of each series entry that ``base`` lacks."""
     known = {entry["id"] for entry in json.loads(base)["series"]}
     pairs = []
     for entry in json.loads(head)["series"]:
         if entry["id"] not in known:
             modules = [period["modules"] for period in entry["periods"]]
-            if [len(listed) for listed in modules] != [1, 1]:
-                raise YearsError(f"{entry['id']} isn't a series of two files")
-            pairs.append((modules[0][0], modules[1][0]))
+            if len(modules) != 2 or len(modules[0]) != 1 or not modules[1]:
+                raise YearsError(f"{entry['id']} isn't a series of one old file and the later ones")
+            pairs.append((modules[0][0], *modules[1]))
     return pairs
 
 
@@ -1030,7 +1043,7 @@ def written_files(
     tree: Tree,
     commit: str,
     specs: Sequence[str],
-    pairs: Sequence[tuple[str, str]],
+    pairs: Sequence[Sequence[str]],
     issues: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Every file that the script writes for these arguments: path -> text."""
@@ -1057,7 +1070,14 @@ def written_files(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("specs", nargs="*", help="program files, for example programs/us/fiit/fy-2026.yaml")
-    parser.add_argument("--join", nargs=2, action="append", default=[], metavar=("OLD", "NEW"))
+    parser.add_argument(
+        "--join",
+        nargs="+",
+        action="append",
+        default=[],
+        metavar=("OLD", "NEW"),
+        help="a yearly file and the file, or the files, that have its amounts for the next year",
+    )
     parser.add_argument(
         "--issue",
         nargs="+",
@@ -1084,6 +1104,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         commit = git(args.root, "rev-parse", "--verify", f"{args.main}^{{commit}}").strip()
         pairs = [tuple(pair) for pair in args.join]
+        if alone := [old for old, *new in pairs if not new]:
+            raise YearsError(f"--join {alone[0]} names no later file")
         issues = {rule: issue for issue, *rules in args.issue for rule in rules}
         written = written_files(Commit(args.root, commit), commit, args.specs, pairs, issues)
     except (ValueError, yaml.YAMLError) as error:

@@ -265,6 +265,73 @@ def test_a_rule_that_only_asks_what_is_stated_goes_on(tree) -> None:
     assert carried["counted"].startswith("Holds no amount of its own. It reads credit_amount and single")
 
 
+NEW_TOO = "us:policies/irs/doc-2027/limits"
+
+
+def in_two_files(tree, **days) -> tuple[str, str, str]:
+    """The later amounts in two files, as a paper with one file for each section has them."""
+    tree.put(NEW, without(document_2027(), "credit_limits"))
+    limits = without(document_2027(), "credit_amount")
+    limits["module"] = {"source_verification": {"corpus_citation_path": "us/guidance/irs/doc-2027/page-2"}}
+    tree.put(NEW_TOO, changed(limits, "credit_limits", **days) if days else limits)
+    return OLD, NEW, NEW_TOO
+
+
+def test_the_later_year_may_stand_in_several_files(tree) -> None:
+    pair = in_two_files(tree)
+    with pytest.raises(years.YearsError, match="credit_limits has no later version and holds an amount"):
+        tree.script(pairs=(pair[:2],))
+    before = tree[years.SERIES]
+    written = tree.script(SPEC, pairs=(pair,))
+    (entry,) = [entry for entry in json.loads(written[years.SERIES])["series"] if entry["id"] == "irs-credit"]
+    assert entry["periods"][1] == {
+        "from": "2027-01-01",
+        "to": "2027-12-31",
+        "source": "us/guidance/irs/doc-2027/page-1 and us/guidance/irs/doc-2027/page-2: "
+        "January 1, 2027 to December 31, 2027",
+        "modules": [NEW, NEW_TOO],
+    }
+    assert json.loads(written[RECORD])["added"] == [NEW, NEW_TOO]
+    # The guard derives the entry again from the same three files.
+    assert years._pairs(before, written[years.SERIES]) == [pair]
+    assert years.with_series(before, [pair], tree) == written[years.SERIES]
+
+
+@pytest.mark.parametrize(
+    ("days", "reason"),
+    [
+        ({"effective_from": "2028-01-01", "effective_to": "2028-12-31"}, "for different periods"),
+        ({"effective_to": "2027-06-30"}, "for different periods"),
+    ],
+)
+def test_several_later_files_are_for_one_year(tree, days, reason) -> None:
+    pair = in_two_files(tree, **days)
+    with pytest.raises(years.YearsError, match=reason):
+        tree.script(pairs=(pair,))
+
+
+def test_each_of_several_later_files_has_to_fit(tree) -> None:
+    pair = in_two_files(tree)
+    tree.put(NEW_TOO, document_2027())
+    with pytest.raises(ValueError, match="the script picks none"):
+        tree.script(pairs=(pair,))
+    tree.put(NEW_TOO, {**document_2027(), "rules": [rule("another", "1", "2027-01-01", "2027-12-31")]})
+    with pytest.raises(years.YearsError, match="no rule name in common"):
+        tree.script(pairs=(pair,))
+    in_two_files(tree)
+    tree.put(NEW_TOO, without(document_2027(), "credit_amount"), signed=False)
+    tree.pop(f".axiom/encoding-manifests/{years.module_path(NEW_TOO)[:-5]}.json")
+    with pytest.raises(years.YearsError, match="limits"):
+        tree.script(pairs=(pair,))
+
+
+@pytest.mark.parametrize("modules", [([OLD, COPY], [NEW]), ([OLD], []), ([OLD],), ([OLD], [NEW], [NEW_TOO])])
+def test_the_guard_takes_one_old_file_and_the_later_ones(modules) -> None:
+    entry = {"id": "irs-credit", "periods": [{"modules": listed} for listed in modules]}
+    with pytest.raises(years.YearsError, match="one old file and the later ones"):
+        years._pairs('{"series": []}', json.dumps({"series": [entry]}))
+
+
 def test_a_file_for_another_year_has_the_same_names(tree) -> None:
     tree.put("us:policies/irs/doc-2025/credit", document("2025-01-01", None, "2100", {1: 490, 2: 700}))
     assert years.SERIES in tree.script()

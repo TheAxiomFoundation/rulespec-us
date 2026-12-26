@@ -67,7 +67,8 @@ python tools/extend_program_years.py programs/us/fiit/fy-2026.yaml \
          us:policies/irs/rev-proc-2026-35/section-3/03
 ```
 
-It reads a commit of main and writes the series entry for each `--join`, the
+If the later paper has the old file's amounts in several files, name all of them
+after the old one. The script reads a commit of main and writes the series entry for each `--join`, the
 program file with the later files at the end of its list, and a record,
 `.axiom/program-years/us/fiit/fy-2026.json`. The same commit and arguments give
 the same bytes. It writes no formula and picks none of two files with one rule
