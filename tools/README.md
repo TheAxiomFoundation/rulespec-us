@@ -33,29 +33,43 @@ Run locally:
 
 ```bash
 AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
-  python tools/build_program_artifacts.py --check   # gate mode
+  python tools/build_program_artifacts.py --check   # gate mode, leaves dist/ alone
   python tools/build_program_artifacts.py           # writes dist/
 ```
 
-Rebuild a program from a release, in a clone that holds the manifest's
-`corpus.sha` and with an engine built from its `engine.git_sha`:
+A build replaces the files of an earlier build in `dist/`: the `manifest.json`, if
+it has the fields that the build writes, and the files whose name and sha256 stand
+in it. It stops, and writes and removes nothing, if `dist/` is a link or has another
+file that the publish step would take (`manifest.json`, `*.compiled.json`,
+`*.rulespec.yaml`, `*.joined.tar`).
+
+Rebuild a program from a release, in a clone that holds the release's commit and
+with an engine built from the manifest's `engine.git_sha`. The release's notes give
+the commit:
 
 ```bash
-gh release download program-artifacts-<shortsha> --dir release \
-  --pattern manifest.json --pattern 'us-ca-snap.*'
-gh attestation verify release/manifest.json --repo TheAxiomFoundation/rulespec-us
+commit=<full-commit-sha>
+gh release download "program-artifacts-${commit:0:12}" --dir release \
+  --pattern manifest.json --pattern 'us-ca-snap.*' &&
+gh attestation verify release/manifest.json --repo TheAxiomFoundation/rulespec-us &&
+jq -e --arg commit "$commit" '.corpus.sha == $commit' release/manifest.json &&
 AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine \
   python tools/rebuild_program.py us-ca-snap --release release
 ```
 
-The second command checks that this repository's workflow wrote the manifest;
-the manifest has the sha256 of the program and of the archive. The last one
-compiles the released YAML, adds the released program's provenance, and compares
-the result with the released file byte for byte. The modules come from that
-commit. For a program with two fiscal years, those that the build joined
-come from `*.joined.tar`: no commit holds them, and without them the YAML doesn't
-give the released program. The manifest entry has the sha256 of the archive and
-of each module under `joined_modules`.
+Each step runs only if the one before it succeeded. `gh attestation verify` checks
+that a workflow of this repository wrote the manifest, but the manifest of another
+release passes too, so `jq` checks that it is the one of the commit you chose. The
+manifest has the sha256 of the program, of the archive and, since rulespec-us#4486,
+of the YAML.
+
+The last command compiles the released YAML, adds the released program's
+provenance, and compares the result with the released file byte for byte. The
+modules come from that commit. For a program with two fiscal years, those that the
+build joined come from `*.joined.tar`: no commit holds them, and without them the
+YAML doesn't give the released program. The manifest entry has the sha256 of the
+archive and of each module under `joined_modules`. The command doesn't compose the
+YAML from the spec again.
 
 The rebuild prints the engine's version, and as its revision
 `AXIOM_RULES_ENGINE_SHA` or else the HEAD of the checkout around it. The pinned

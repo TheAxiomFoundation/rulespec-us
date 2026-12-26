@@ -41,6 +41,7 @@ import rebuild_program as rebuilder  # tools/, which the import above puts on th
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/program-artifacts.yml"
+README = ROOT / "tools/README.md"
 ENGINE_SHA = "e" * 40
 Y1, Y2 = "us/policies/a/y1.yaml", "us/policies/a/y2.yaml"
 
@@ -125,14 +126,20 @@ def two_programs(tmp_path: Path) -> Path:
     return root
 
 
-def build(root: Path, dist: Path, engine_bin: str, only: tuple[str, ...] = ()) -> Path:
+def run_build(
+    root: Path, dist: Path, engine_bin: str, *options: str, only: tuple[str, ...] = ()
+) -> int:
     """Run the build command in this process, for the programs in ``only`` or all."""
     specs = [spec for spec in builder.discover_specs(root) if not only or spec.artifact_name in only]
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sys, "argv", ["build", "--root", str(root), "--dist", str(dist)])
+        patch.setattr(sys, "argv", ["build", "--root", str(root), "--dist", str(dist), *options])
         patch.setenv("AXIOM_RULES_ENGINE_BIN", engine_bin)
         patch.setattr(builder, "discover_specs", lambda _: specs)
-        assert builder.main() == 0
+        return builder.main()
+
+
+def build(root: Path, dist: Path, engine_bin: str, only: tuple[str, ...] = ()) -> Path:
+    assert run_build(root, dist, engine_bin, only=only) == 0
     return dist
 
 
@@ -175,6 +182,13 @@ def stand_in(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
 
 
 @pytest.fixture
+def composer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a test that builds in this process, what ``stand_in`` was built with."""
+    monkeypatch.setitem(sys.modules, "axiom_compose", stand_in_composer())
+    monkeypatch.setenv("AXIOM_RULES_ENGINE_SHA", ENGINE_SHA)
+
+
+@pytest.fixture
 def copy(stand_in, tmp_path: Path) -> Path:
     """A copy of the release that a test may change."""
     return Path(shutil.copytree(stand_in.release, tmp_path / "release"))
@@ -197,15 +211,28 @@ def edit_program(release: Path, edit: Callable[[str], str], program: str = "us-s
     edit_manifest(release, lambda _, entry: entry.update(artifact_sha256=changed), program)
 
 
+def edit_yaml(release: Path, old: str, new: str) -> None:
+    """Change the released YAML, and its sha256 in the manifest."""
+    composed = release / "us-small.rulespec.yaml"
+    text = composed.read_text()
+    assert old in text
+    composed.write_text(text.replace(old, new, 1))
+    changed = builder.sha256_file(composed)
+    edit_manifest(release, lambda _, entry: entry.update(rulespec_sha256=changed))
+
+
 def edit_both(release: Path, edit: Callable[[dict, dict], object], program: str = "us-small") -> None:
     """Change the manifest, and the program's provenance to the same."""
     edit_manifest(release, edit, program)
-    recorded = {**json.loads((release / "manifest.json").read_text()), **entry_of(release, program)}
+    manifest, entry = json.loads((release / "manifest.json").read_text()), entry_of(release, program)
 
     def repeat(text: str) -> str:
         data = json.loads(text)
-        fields = data["metadata"]["provenance"]
-        data["metadata"]["provenance"] = {field: recorded[field] for field in fields if field in recorded}
+        data["metadata"]["provenance"] = {
+            field: place[field]
+            for place in (manifest, entry)
+            for field in data["metadata"]["provenance"] if field in place
+        }
         return json.dumps(data, indent=2) + "\n"
 
     edit_program(release, repeat, program)
@@ -235,7 +262,7 @@ def test_the_release_holds_the_joined_modules_and_no_other(stand_in) -> None:
         assert content.decode() == compiled[path] != (stand_in.root / path).read_text()
 
 
-def test_a_one_year_program_has_no_archive_and_the_entry_it_had(stand_in) -> None:
+def test_a_one_year_program_has_no_archive(stand_in) -> None:
     assert sorted(path.name for path in stand_in.release.iterdir()) == [
         "manifest.json", "us-single.compiled.json", "us-single.rulespec.yaml",
         "us-small.compiled.json", "us-small.joined.tar", "us-small.rulespec.yaml",
@@ -243,7 +270,7 @@ def test_a_one_year_program_has_no_archive_and_the_entry_it_had(stand_in) -> Non
     single = set(entry_of(stand_in.release, "us-single"))
     assert single == {
         "jurisdiction", "program_id", "period", "spec_path", "spec_sha256", "outputs", "artifact",
-        "artifact_sha256", "compat", "counts",
+        "artifact_sha256", "rulespec", "rulespec_sha256", "compat", "counts",
     }
     assert set(entry_of(stand_in.release, "us-small")) - single == {"dated_rule_joins", "joined_modules"}
 
@@ -255,24 +282,183 @@ def test_a_second_build_writes_the_same_bytes(stand_in) -> None:
         assert (stand_in.release / name).read_bytes() == (stand_in.again / name).read_bytes(), name
 
 
+def test_the_manifest_has_the_sha256_of_each_file(stand_in) -> None:
+    hashed = {"manifest.json"}
+    for program in ("us-small", "us-single"):
+        entry = entry_of(stand_in.release, program)
+        joined = entry.get("joined_modules", {"archive": "manifest.json"})
+        hashed |= {entry["artifact"], entry["rulespec"], joined["archive"]}
+        assert entry["artifact_sha256"] == builder.sha256_file(stand_in.release / entry["artifact"])
+        assert entry["rulespec_sha256"] == builder.sha256_file(stand_in.release / entry["rulespec"])
+    assert hashed == {path.name for path in stand_in.release.iterdir()}
+
+
 def test_a_machine_with_other_line_ends_writes_the_same_bytes(
-    stand_in, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    stand_in, composer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def as_on_windows(path: Path, text: str, encoding=None, errors=None, newline=None) -> int:
         return path.write_bytes((text if newline else text.replace("\n", "\r\n")).encode())
 
-    monkeypatch.setitem(sys.modules, "axiom_compose", stand_in_composer())
-    monkeypatch.setenv("AXIOM_RULES_ENGINE_SHA", ENGINE_SHA)
     monkeypatch.setattr(Path, "write_text", as_on_windows)
     dist = build(stand_in.root, tmp_path / "dist", stand_in.engine)
     for file in stand_in.release.iterdir():
         assert (dist / file.name).read_bytes() == file.read_bytes(), file.name
 
 
-def test_a_build_leaves_no_file_of_an_earlier_one(
-    stand_in, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_checkout_with_other_line_ends_gives_the_same_release(
+    stand_in, composer, tmp_path: Path
 ) -> None:
-    monkeypatch.setitem(sys.modules, "axiom_compose", stand_in_composer())
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "-c", "core.autocrlf=true", str(stand_in.root), str(clone)], check=True
+    )
+    # Git changed the files and calls the checkout clean.
+    assert b"\r\n" in (clone / Y1).read_bytes()
+    dist = build(clone, tmp_path / "dist", stand_in.engine)
+    manifests = [json.loads((folder / "manifest.json").read_text()) for folder in (dist, stand_in.release)]
+    assert manifests[0]["corpus"]["dirty"] is False
+    assert _first_modules(entry_of(dist, "us-small")) == {
+        "us:policies/a/y1": hashlib.sha256((stand_in.root / Y1).read_bytes()).hexdigest()
+    }
+    assert manifests[0]["programs"] == [
+        # The clone's origin has another name, and the program repeats it.
+        {**entry, "artifact_sha256": own["artifact_sha256"]}
+        for entry, own in zip(manifests[1]["programs"], manifests[0]["programs"])
+    ]
+    ran = rebuild(clone, dist, "us-small", stand_in.engine)
+    assert ran.returncode == 0, ran.stderr
+
+
+def test_a_changed_file_has_the_sha256_of_what_was_compiled(
+    stand_in, composer, tmp_path: Path
+) -> None:
+    root = Path(shutil.copytree(stand_in.root, tmp_path / "root"))
+    spec = "programs/us/single/fy-2026.yaml"
+    for name in (Y1, spec):
+        (root / name).write_text((root / name).read_text() + "# not committed\n")
+    dist = build(root, tmp_path / "dist", stand_in.engine)
+    assert json.loads((dist / "manifest.json").read_text())["corpus"]["dirty"] is True
+    assert entry_of(dist, "us-single")["spec_sha256"] == builder.sha256_file(root / spec)
+    assert _first_modules(entry_of(dist, "us-small")) == {"us:policies/a/y1": builder.sha256_file(root / Y1)}
+
+
+def contents(folder: Path) -> dict:
+    """All that is in a folder, with its times, so that a rewrite is seen too."""
+    return {
+        path.relative_to(folder): (
+            path.lstat().st_mtime_ns, path.is_symlink(), path.read_bytes() if path.is_file() else None
+        )
+        for path in [folder, *folder.rglob("*")]
+    }
+
+
+def test_a_check_leaves_the_output_folder_alone(
+    stand_in, composer, copy: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    (copy / "draft.rulespec.yaml").write_text("mine\n")
+    before = contents(copy)
+    assert run_build(stand_in.root, copy, stand_in.engine, "--check") == 0
+    assert contents(copy) == before
+    assert capsys.readouterr().out.endswith("built 2/2 programs\n")
+    # It doesn't make the folder either, and it still says that a program fails.
+    broken = changed_engine(stand_in, tmp_path, "text, modules =", 'sys.exit("no"); text, modules =')
+    assert run_build(stand_in.root, tmp_path / "none", broken, "--check") == 1
+    assert not (tmp_path / "none").exists()
+
+
+def _link(release: Path) -> None:
+    """The build's own file, moved away with a link to it left behind."""
+    (release / "us-small.compiled.json").rename(release / "moved")
+    (release / "us-small.compiled.json").symlink_to("moved")
+
+
+LEFTOVERS = {
+    **{
+        f"a hand-written {name}": (name, lambda release, name=name: (release / name).write_text("mine\n"))
+        for name in ("draft.rulespec.yaml", "draft.compiled.json", "draft.joined.tar")
+    },
+    "an own file that was changed": (
+        "us-small.rulespec.yaml",
+        lambda release: (release / "us-small.rulespec.yaml").write_text("mine\n")),
+    "a link to an own file": ("us-small.compiled.json", _link),
+    "a link to nothing": (
+        "x.joined.tar", lambda release: (release / "x.joined.tar").symlink_to("nowhere")),
+    "a folder": ("x.rulespec.yaml", lambda release: (release / "x.rulespec.yaml").mkdir()),
+    "a manifest of something else": (
+        "manifest.json", lambda release: (release / "manifest.json").write_text('{"name": "mine"}')),
+    "a manifest without the YAML's sha256": (
+        "manifest.json",
+        lambda release: edit_manifest(release, lambda _, entry: entry.pop("rulespec_sha256"))),
+    "a manifest with programs of something else": (
+        "manifest.json", lambda release: (release / "manifest.json").write_text('{"programs": []}')),
+    "a manifest with another field": (
+        "manifest.json", lambda release: edit_manifest(release, lambda manifest, _: manifest.update(x=1))),
+    # On a Mac this is the file that the build would write.
+    "a name in capitals": (
+        "US-NEW.Rulespec.YAML", lambda release: (release / "US-NEW.Rulespec.YAML").write_text("mine\n")),
+    "no manifest": ("us-small.joined.tar", lambda release: (release / "manifest.json").unlink()),
+}
+
+
+@pytest.mark.parametrize("name, leave", LEFTOVERS.values(), ids=LEFTOVERS.keys())
+def test_a_file_that_is_not_an_earlier_builds_stops_the_build(
+    stand_in, copy: Path, monkeypatch: pytest.MonkeyPatch, name: str, leave
+) -> None:
+    leave(copy)
+    before = contents(copy)
+    # It stops before the composer is loaded.
+    monkeypatch.setitem(sys.modules, "axiom_compose", None)
+    with pytest.raises(SystemExit, match=f"files that aren't an earlier build's.*[ ]{name}[,.]"):
+        run_build(stand_in.root, copy, stand_in.engine)
+    assert contents(copy) == before
+
+
+def test_a_file_that_comes_during_the_build_stays(stand_in, composer, copy: Path) -> None:
+    before = {}
+
+    def leave_a_draft(*arguments):
+        (copy / "draft.rulespec.yaml").write_text("mine\n")
+        before.update(contents(copy))
+        return SimpleNamespace(modules={})
+
+    sys.modules["axiom_compose"].load_corpus_from_roots = leave_a_draft
+    with pytest.raises(SystemExit, match="draft.rulespec.yaml"):
+        run_build(stand_in.root, copy, stand_in.engine)
+    assert contents(copy) == before != {}
+
+
+def test_a_removal_that_stops_halfway_leaves_the_manifest(
+    stand_in, composer, copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remove, removed = Path.unlink, []
+
+    def fail_at_the_third(path: Path, *args, **kwargs) -> None:
+        if path.parent == copy:
+            if len(removed) == 2:
+                raise OSError("stopped")
+            removed.append(path.name)
+        remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_at_the_third)
+        with pytest.raises(OSError, match="stopped"):
+            run_build(stand_in.root, copy, stand_in.engine)
+    assert len(removed) == 2 and (copy / "manifest.json").exists()
+    build(stand_in.root, copy, stand_in.engine)
+    assert {file.name: file.read_bytes() for file in copy.iterdir()} == {
+        file.name: file.read_bytes() for file in stand_in.release.iterdir()
+    }
+
+
+def test_an_output_folder_that_is_a_link_stops_the_build(stand_in, copy: Path, tmp_path: Path) -> None:
+    before = contents(copy)
+    (tmp_path / "dist").symlink_to(copy)
+    with pytest.raises(SystemExit, match="isn't a plain folder"):
+        run_build(stand_in.root, tmp_path / "dist", stand_in.engine)
+    assert contents(copy) == before
+
+
+def test_a_build_leaves_no_file_of_an_earlier_one(stand_in, composer, tmp_path: Path) -> None:
     root = Path(shutil.copytree(stand_in.root, tmp_path / "root"))
     dist = Path(shutil.copytree(stand_in.release, tmp_path / "dist"))
     (dist / "notes.txt").write_text("not the build's\n")
@@ -326,6 +512,45 @@ def test_the_archive_depends_on_names_and_contents_alone(tmp_path: Path) -> None
     for member in members:
         assert (member.mtime, member.uid, member.gid, member.mode) == (0, 0, 0, 0o644)
         assert (member.uname, member.gname, member.pax_headers) == ("", "", {})
+
+
+def test_the_build_makes_no_archive_that_the_rebuild_refuses(
+    stand_in, composer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    size = (stand_in.release / "us-small.joined.tar").stat().st_size
+    monkeypatch.setattr(builder, "ARCHIVE_LIMIT", size)
+    build(stand_in.root, tmp_path / "dist", stand_in.engine)
+    monkeypatch.setattr(builder, "ARCHIVE_LIMIT", size - 1)
+    assert run_build(stand_in.root, tmp_path / "small", stand_in.engine) == 1
+    assert f"us-small.joined.tar has more than {size - 1} bytes" in capsys.readouterr().err
+    assert sorted(path.name for path in (tmp_path / "small").iterdir()) == [
+        "manifest.json", "us-single.compiled.json", "us-single.rulespec.yaml"
+    ]
+
+
+def test_an_engine_on_the_path_has_the_revision_of_its_own_checkout(
+    stand_in, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "engine"
+    checkout.mkdir()
+    shutil.copy(stand_in.engine, checkout)
+    commit(checkout)
+    monkeypatch.delenv("AXIOM_RULES_ENGINE_SHA", raising=False)
+    monkeypatch.chdir(stand_in.root)
+    # No such program: the corpus around the current folder isn't the engine's checkout.
+    usual = os.environ["PATH"]
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert builder.engine_build_sha("axiom-rules-engine") == ""
+    monkeypatch.setenv("PATH", f"{checkout}{os.pathsep}{usual}")
+    found = builder.engine_build_sha("axiom-rules-engine")
+    assert found == builder.git_output(checkout, "rev-parse", "HEAD")
+    assert found != builder.git_output(stand_in.root, "rev-parse", "HEAD")
+    # The rebuild asks the same function.
+    ran = rebuild(stand_in.root, stand_in.release, "us-small", "axiom-rules-engine")
+    assert ran.returncode == 0
+    assert ran.stderr.startswith(f"WARN: engine version 1.0, checkout {found}; ")
 
 
 # --- the step that publishes --------------------------------------------------
@@ -405,7 +630,11 @@ def test_a_rebuild_says_what_is_known_of_the_engines(
 
 
 def test_two_unknown_revisions_are_not_the_same(stand_in, copy: Path) -> None:
-    edit_both(copy, lambda _, entry: entry["compat"]["built_by_engine"].update(git_sha=""))
+
+    def forget(manifest: dict, entry: dict) -> None:
+        manifest["engine"]["git_sha"] = entry["compat"]["built_by_engine"]["git_sha"] = ""
+
+    edit_both(copy, forget)
     ran = rebuild(stand_in.root, copy, "us-small", stand_in.engine, {"AXIOM_RULES_ENGINE_SHA": ""})
     assert ran.returncode == 0
     assert ran.stderr.startswith("WARN: engine version 1.0, checkout unknown; ")
@@ -437,6 +666,41 @@ def test_a_rebuild_needs_an_engine(stand_in) -> None:
     assert (ran.returncode, ran.stdout, ran.stderr) == (2, "", "AXIOM_RULES_ENGINE_BIN is not set\n")
 
 
+def test_a_release_from_before_the_yaml_had_a_sha256_is_rebuilt(stand_in, copy: Path) -> None:
+    edit_manifest(copy, lambda _, entry: (entry.pop("rulespec"), entry.pop("rulespec_sha256")))
+    ran = rebuild(stand_in.root, copy, "us-small", stand_in.engine)
+    assert ran.returncode == 0, ran.stderr
+
+
+@pytest.mark.parametrize("verified, chosen, runs", [
+    (0, "a" * 40, True), (1, "a" * 40, False), (0, "b" * 40, False)
+])
+def test_the_readme_rebuilds_only_the_release_that_was_chosen(
+    tmp_path: Path, verified: int, chosen: str, runs: bool
+) -> None:
+    if shutil.which("jq") is None and not REQUIRE_EXECUTABLE:
+        pytest.skip("jq isn't here")
+    (block,) = [
+        text.split("```")[0] for text in README.read_text().split("```bash\n")[1:]
+        if "rebuild_program.py" in text.split("```")[0]
+    ]
+    assert block.count("<full-commit-sha>") == 1
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "release").mkdir()
+    (tmp_path / "release/manifest.json").write_text(json.dumps({"corpus": {"sha": "a" * 40}}))
+    for name, script in {
+        "gh": f'echo "$@" >> asked; [ "$1" = release ] || exit {verified}', "python": 'echo "$@" > ran'
+    }.items():
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    ran = subprocess.run(
+        ["bash", "-c", block.replace("<full-commit-sha>", chosen)], cwd=tmp_path, check=False,
+        env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+    )
+    assert (tmp_path / "asked").read_text().startswith(f"release download program-artifacts-{chosen[:12]} ")
+    assert (tmp_path / "ran").exists() == (ran.returncode == 0) == runs
+
+
 def _change(name: str, old: str, new: str) -> Callable[[Path], None]:
     def change(release: Path) -> None:
         text = (release / name).read_text()
@@ -458,6 +722,10 @@ def _program(old: str, new: str) -> Callable[[Path], None]:
     return lambda release: edit_program(release, lambda text: text.replace(old, new, 1))
 
 
+def _yaml(old: str, new: str) -> Callable[[Path], None]:
+    return lambda release: edit_yaml(release, old, new)
+
+
 def _metadata(value: object) -> Callable[[Path], None]:
     return lambda release: edit_program(
         release, lambda text: json.dumps({**json.loads(text), "metadata": value}, indent=2) + "\n"
@@ -473,7 +741,14 @@ REFUSED_RELEASES = {
         _change("us-small.compiled.json", "298", "299"), "us-small.compiled.json hasn't the sha256"),
     "another YAML": (
         _change("us-small.rulespec.yaml", "rules: []", "rules: [1]"),
-        "the rebuilt us-small isn't the released one"),
+        "us-small.rulespec.yaml hasn't the sha256 of the manifest"),
+    "another YAML, with its sha256": (
+        _yaml("rules: []", "rules: [1]"), "the rebuilt us-small isn't the released one"),
+    "a YAML that is no object": (
+        lambda release: edit_yaml(release, (release / "us-small.rulespec.yaml").read_text(), "[]"),
+        "the released YAML isn't an object"),
+    "a YAML with an import that is no list": (
+        _yaml("rules: []", "rules: []\nimports: 1"), "the released YAML/imports isn't a list"),
     # Python reads each of these as equal to 1.0.
     **{
         f"a program with {value}": (
@@ -481,11 +756,14 @@ REFUSED_RELEASES = {
         for value in ("1.0000000000000001", "1", "true", "1.00")
     },
     **{
-        f"metadata {value}": (_metadata(value), "the released program has no provenance")
-        for value in (False, None, [], {}, {"provenance": []})
+        f"metadata {value}": (_metadata(value), f"the released program/{field} isn't an object")
+        for value, field in (
+            (False, "metadata"), (None, "metadata"), ([], "metadata"),
+            ({}, "metadata/provenance"), ({"provenance": []}, "metadata/provenance"),
+        )
     },
     "a module that the commit lacks": (
-        _change("us-small.rulespec.yaml", "imports:\n", "imports:\n- us:policies/nowhere\n"),
+        _yaml("imports:\n", "imports:\n- us:policies/nowhere\n"),
         "has no us/policies/nowhere.yaml"),
     "another archive": (
         _change("us-small.joined.tar", "298", "299"), "us-small.joined.tar hasn't the sha256"),
@@ -500,10 +778,33 @@ REFUSED_RELEASES = {
     "another corpus than the program's": (
         _manifest(lambda manifest, _: manifest["corpus"].update(sha="0" * 40)),
         "differs from the program's provenance in ['corpus']"),
-    # Python calls 0 and false equal.
-    "a field of another JSON type": (
-        _manifest(lambda manifest, _: manifest["corpus"].update(dirty=0)),
-        "differs from the program's provenance in ['corpus']"),
+    "a field that the program doesn't record": (
+        _program('"composer_version"', '"x"'),
+        "differs from the program's provenance in ['composer_version', 'x']"),
+    # Python calls 2 and 2.0 equal.
+    "a number of another form": (
+        _manifest(lambda _, entry: entry["compat"].update(artifact_schema=2.0)),
+        "differs from the program's provenance in ['compat']"),
+    # The entry repeats the program, and the manifest names another commit.
+    "a second corpus": (
+        _manifest(lambda manifest, entry: (
+            entry.update(corpus=dict(manifest["corpus"])), manifest["corpus"].update(sha="0" * 40))),
+        "the manifest has corpus twice"),
+    **{
+        f"a second {field}": (
+            _manifest(lambda manifest, entry, field=field: entry.update({field: manifest[field]})),
+            f"the manifest has {field} twice")
+        for field in ("engine", "engine_version", "composer_version", "artifact_schema", "corpus_release")
+    },
+    "an engine of another revision": (
+        _manifest(lambda manifest, _: manifest["engine"].update(git_sha="f" * 40)),
+        "the manifest names another engine than the released program"),
+    "an engine of another version": (
+        _manifest(lambda manifest, _: manifest["engine"].update(version="2.0")),
+        "the manifest names another engine than the released program"),
+    "an engine_version of another engine": (
+        _both(lambda manifest, _: manifest.update(engine_version="2.0")),
+        "the manifest names another engine than the released program"),
     "a join of another text than the commit's": (
         _both(lambda _, entry: _first_modules(entry).update({"us:policies/a/y1": "0" * 64})),
         "the build joined another us:policies/a/y1 than the one in "),
@@ -517,7 +818,7 @@ REFUSED_RELEASES = {
         _manifest(lambda _, entry: entry["joined_modules"].update(archive="../us-small.joined.tar")),
         "names another archive: ../us-small.joined.tar"),
     "an archive that is too large": (
-        lambda release: os.truncate(release / "us-small.joined.tar", rebuilder.ARCHIVE_LIMIT + 1),
+        lambda release: os.truncate(release / "us-small.joined.tar", builder.ARCHIVE_LIMIT + 1),
         "us-small.joined.tar has more than 16777216 bytes"),
     "a build with changes": (
         _both(lambda manifest, _: manifest["corpus"].update(dirty=True)), "a checkout that differs from"),
@@ -526,8 +827,63 @@ REFUSED_RELEASES = {
     "a commit that is an option": (
         _both(lambda manifest, _: manifest["corpus"].update(sha="--help")), "names no commit"),
     "no such program": (
-        _manifest(lambda manifest, _: manifest["programs"].clear()), "the manifest has no program us-small"),
+        _manifest(lambda manifest, _: manifest["programs"].clear()), "has 0 entries for us-small.compiled.json"),
+    "the program twice": (
+        _manifest(lambda manifest, entry: manifest["programs"].append(entry)),
+        "has 2 entries for us-small.compiled.json"),
 }
+
+
+# Where the change goes, the value there, and what is said.
+WRONG_FORMS = [
+    ("corpus", "x", "manifest.json/corpus isn't an object"),
+    ("corpus/dirty", 0, "manifest.json/corpus/dirty isn't true or false"),
+    ("corpus/sha", None, "manifest.json/corpus/sha isn't text"),
+    ("engine", [], "manifest.json/engine isn't an object"),
+    ("engine_version", 1, "manifest.json/engine_version isn't text"),
+    ("programs", {}, "manifest.json/programs isn't a list"),
+    ("programs/0", "x", "manifest.json/programs/0 isn't an object"),
+    ("programs/0/artifact", 1, "manifest.json/programs/0/artifact isn't text"),
+    ("entry/artifact_sha256", 1, "/artifact_sha256 isn't text"),
+    ("entry/rulespec_sha256", None, "/rulespec_sha256 isn't text"),
+    ("entry/compat", None, "/compat isn't an object"),
+    ("entry/compat/built_by_engine/git_sha", False, "/compat/built_by_engine/git_sha isn't text"),
+    ("entry/dated_rule_joins", None, "/dated_rule_joins isn't a list"),
+    ("entry/dated_rule_joins/0/periods", {}, "/dated_rule_joins/0/periods isn't a list"),
+    ("entry/dated_rule_joins/0/periods/1/modules", [], "/dated_rule_joins/0/periods/1/modules isn't an object"),
+    ("entry/joined_modules", False, "/joined_modules isn't an object"),
+    ("entry/joined_modules/archive", 1, "/joined_modules/archive isn't text"),
+    ("entry/joined_modules/modules", ["us:policies/a/y1", "us:policies/a/y2"],
+     "/joined_modules/modules isn't an object"),
+    ("entry/joined_modules/modules/us:policies-a-y1", 0, "/joined_modules/modules/us:policies-a-y1 isn't text"),
+]
+
+
+@pytest.mark.parametrize("place, value, message", WRONG_FORMS, ids=[place for place, _, _ in WRONG_FORMS])
+def test_a_manifest_of_another_form_is_refused(
+    stand_in, copy: Path, place: str, value: object, message: str
+) -> None:
+    def change(manifest: dict, entry: dict) -> None:
+        *path, last = [int(part) if part.isdigit() else part for part in place.split("/")]
+        at = {**manifest, "entry": entry} if path else manifest
+        for part in path:
+            at = at[part]
+        at[last] = value
+
+    edit_manifest(copy, change)
+    assert_refused(rebuild(stand_in.root, copy, "us-small", stand_in.engine), message)
+
+
+def test_false_in_both_places_is_not_0(stand_in, copy: Path) -> None:
+    edit_both(copy, lambda manifest, _: manifest["corpus"].update(dirty=0))
+    ran = rebuild(stand_in.root, copy, "us-small", stand_in.engine)
+    assert_refused(ran, "manifest.json/corpus/dirty isn't true or false")
+
+
+@pytest.mark.parametrize("text", ["[]", "null", "", "{", '"x"'])
+def test_a_manifest_that_is_no_object_is_refused(stand_in, copy: Path, text: str) -> None:
+    (copy / "manifest.json").write_text(text)
+    assert_refused(rebuild(stand_in.root, copy, "us-small", stand_in.engine), "")
 
 
 @pytest.mark.parametrize("change, message", REFUSED_RELEASES.values(), ids=REFUSED_RELEASES.keys())
@@ -557,7 +913,7 @@ def test_a_module_outside_the_module_folders_is_refused(target: str) -> None:
 
 def test_an_import_cannot_leave_the_temporary_folder(stand_in, copy: Path) -> None:
     # Git would find this one: it takes a path that starts with ../ from --root.
-    _change("us-small.rulespec.yaml", "imports:\n", "imports:\n- ..:us/statutes/1\n")(copy)
+    edit_yaml(copy, "imports:\n", "imports:\n- ..:us/statutes/1\n")
     ran = rebuild(stand_in.root / "programs", copy, "us-small", stand_in.engine)
     assert_refused(ran, "'..:us/statutes/1' doesn't name a module")
 

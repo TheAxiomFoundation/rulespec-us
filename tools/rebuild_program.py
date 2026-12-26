@@ -17,7 +17,8 @@ commit's modules, and there the engine compiles the released YAML.
 
 The result gets the released program's ``metadata.provenance``, as the build
 would write it, and must then be the released file byte for byte. The manifest
-must say the same as that provenance.
+must say the same as that provenance, each field at its one place, and its
+``engine`` must be the one that the program names.
 
 The command prints the version that the engine reports. The pinned engine, 0.1.2,
 doesn't report its revision. The one printed is ``AXIOM_RULES_ENGINE_SHA`` or the
@@ -55,9 +56,30 @@ MODULE = re.compile(
     r"[a-z]{2}(-[a-z0-9]+)*:(legislation|policies|regulations|statutes)(/[^./\\][^/\\]*)+"
 )
 COMMIT = re.compile(r"[0-9a-f]{40}")
-# California's archive has 0.13 MB. The tar isn't compressed and may hold plain
-# files only, so this bounds its members too.
-ARCHIVE_LIMIT = 16 * 1024 * 1024
+
+# What this command reads of a manifest. "*" stands for every key; a list has one
+# form for all its items.
+ENGINE = {"version": str, "git_sha": str}
+MANIFEST = {
+    "corpus": {"sha": str, "dirty": bool},
+    "composer_version": str,
+    "engine_version": str,
+    "engine": ENGINE,
+    "programs": [{"artifact": str}],
+}
+ENTRY = {
+    "artifact_sha256": str,
+    "spec_path": str,
+    "spec_sha256": str,
+    "compat": {"built_by_engine": ENGINE},
+}
+# These are checked if the entry has them. Releases before rulespec-us#4486 have none.
+OPTIONAL = {
+    "rulespec_sha256": str,
+    "dated_rule_joins": [{"periods": [{"modules": {"*": str}}]}],
+    "joined_modules": {"archive": str, "archive_sha256": str, "modules": {"*": str}},
+}
+WORDS = {dict: "an object", list: "a list", str: "text", bool: "true or false"}
 
 
 class RebuildError(ValueError):
@@ -66,6 +88,24 @@ class RebuildError(ValueError):
 
 def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def check_form(value: object, form: object, at: str) -> None:
+    """Refuse a value that lacks a field of ``form`` or has another type there."""
+    kind = form if isinstance(form, type) else type(form)
+    if type(value) is not kind:  # Not isinstance: 0 isn't false.
+        raise RebuildError(f"{at} isn't {WORDS[kind]}")
+    if isinstance(form, list):
+        for number, item in enumerate(value):
+            check_form(item, form[0], f"{at}/{number}")
+    elif isinstance(form, dict):
+        for field in value if "*" in form else form:
+            check_form(value.get(field), form.get("*") or form[field], f"{at}/{field}")
+
+
+def as_text(value: object) -> str:
+    """JSON text, to compare two values by. Python calls 0, 0.0 and false equal."""
+    return json.dumps(value, sort_keys=True)
 
 
 def module_path(target: str) -> str:
@@ -86,19 +126,37 @@ def committed_module(root: Path, commit: str, target: str) -> bytes:
     return blob.stdout
 
 
-def released_provenance(content: bytes, recorded: Mapping) -> dict:
+def program_entry(manifest: object, artifact: str) -> dict:
+    """The manifest's entry for a program, once both have the form that is read here."""
+    check_form(manifest, MANIFEST, "manifest.json")
+    entries = [entry for entry in manifest["programs"] if entry["artifact"] == artifact]
+    if len(entries) != 1:
+        raise RebuildError(f"the manifest has {len(entries)} entries for {artifact}")
+    (entry,) = entries
+    optional = {field: form for field, form in OPTIONAL.items() if field in entry}
+    check_form(entry, {**ENTRY, **optional}, f"the manifest's entry for {artifact}")
+    if twice := sorted(set(entry) & set(manifest)):
+        raise RebuildError(f"the manifest has {', '.join(twice)} twice: for all programs and for {artifact}")
+    return entry
+
+
+def released_provenance(content: bytes, manifest: Mapping, entry: Mapping) -> dict:
     """The provenance in the released program, which the manifest must repeat."""
-    metadata = json.loads(content).get("metadata")
-    provenance = metadata.get("provenance") if isinstance(metadata, dict) else None
-    if not isinstance(provenance, dict):
-        raise RebuildError("the released program has no provenance")
-    fields = {*provenance, "corpus", "dated_rule_joins"}
-
-    def text(value: object) -> str:  # Python calls 0, 0.0 and false equal.
-        return json.dumps(value, sort_keys=True)
-
-    if different := sorted(f for f in fields if text(provenance.get(f)) != text(recorded.get(f))):
+    released = json.loads(content)
+    check_form(released, {"metadata": {"provenance": dict}}, "the released program")
+    provenance = released["metadata"]["provenance"]
+    stated = {field: as_text(value) for field, value in provenance.items()}
+    recorded = {
+        **{field: as_text(manifest[field]) for field in ("corpus", "composer_version", "engine_version")},
+        **{field: as_text(entry[field]) for field in ("spec_path", "spec_sha256", "compat")},
+    }
+    if "dated_rule_joins" in entry:
+        recorded["dated_rule_joins"] = as_text(entry["dated_rule_joins"])
+    if different := sorted(f for f in {*stated, *recorded} if stated.get(f) != recorded.get(f)):
         raise RebuildError(f"the manifest differs from the program's provenance in {different}")
+    built_by = entry["compat"]["built_by_engine"]
+    if as_text(manifest["engine"]) != as_text(built_by) or manifest["engine_version"] != built_by["version"]:
+        raise RebuildError("the manifest names another engine than the released program")
     return provenance
 
 
@@ -132,9 +190,9 @@ def joined_modules(
     release: Path, program: str, record: Mapping | None, named: list[str]
 ) -> dict[str, bytes]:
     """The joined modules that a manifest entry records; none for a one-year program."""
-    if not named and not record:
+    if not named and record is None:
         return {}
-    if not record:
+    if record is None:
         raise RebuildError(f"{program} has dated_rule_joins, but the release has no joined modules")
     if sorted(record["modules"]) != named:
         raise RebuildError("joined_modules doesn't name the modules of dated_rule_joins")
@@ -142,9 +200,9 @@ def joined_modules(
     if record["archive"] != archive.name:
         raise RebuildError(f"the manifest names another archive: {record['archive']}")
     with archive.open("rb") as file:
-        content = file.read(ARCHIVE_LIMIT + 1)
-    if len(content) > ARCHIVE_LIMIT:
-        raise RebuildError(f"{archive.name} has more than {ARCHIVE_LIMIT} bytes")
+        content = file.read(builder.ARCHIVE_LIMIT + 1)
+    if len(content) > builder.ARCHIVE_LIMIT:
+        raise RebuildError(f"{archive.name} has more than {builder.ARCHIVE_LIMIT} bytes")
     if sha256(content) != record["archive_sha256"]:
         raise RebuildError(f"{archive.name} hasn't the sha256 of the manifest")
     return read_joined_modules(content, record["modules"])
@@ -156,10 +214,13 @@ def stage_modules(
     """Write every module that the program imports: a joined one from ``joined``,
     any other from ``commit``."""
 
-    def imports(content: bytes) -> list[str]:
-        return [str(item) for item in yaml.safe_load(content).get("imports") or []]
+    def imports(content: bytes, name: str) -> list[str]:
+        document = yaml.safe_load(content)
+        check_form(document, dict, name)
+        check_form(document.get("imports") or [], list, f"{name}/imports")
+        return [str(item) for item in document.get("imports") or []]
 
-    pending = [*joined, *imports(composed)]
+    pending = [*joined, *imports(composed, "the released YAML")]
     seen: set[str] = set()
     while pending:
         target = dated_rule_join.module_id(pending.pop())
@@ -170,7 +231,7 @@ def stage_modules(
         file = stage / module_path(target)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(content)
-        pending += imports(content)
+        pending += imports(content, target)
 
 
 def compile_again(stage: Path, composed: Path, artifact: Path, engine_bin: str, built_by: Mapping) -> None:
@@ -196,13 +257,15 @@ def rebuild(root: Path, release: Path, program: str, engine_bin: str) -> str:
         raise RebuildError("that isn't the name of a program, such as us-ca-snap")
     manifest = json.loads((release / "manifest.json").read_bytes())
     released = release / f"{program}.compiled.json"
-    entry = next((e for e in manifest["programs"] if e["artifact"] == released.name), None)
-    if entry is None:
-        raise RebuildError(f"the manifest has no program {program}")
+    entry = program_entry(manifest, released.name)
     content = released.read_bytes()
     if sha256(content) != entry["artifact_sha256"]:
         raise RebuildError(f"{released.name} hasn't the sha256 of the manifest")
-    provenance = released_provenance(content, {**manifest, **entry})
+    provenance = released_provenance(content, manifest, entry)
+    yaml_file = release / f"{program}.rulespec.yaml"
+    yaml_content = yaml_file.read_bytes()
+    if "rulespec_sha256" in entry and sha256(yaml_content) != entry["rulespec_sha256"]:
+        raise RebuildError(f"{yaml_file.name} hasn't the sha256 of the manifest")
 
     commit = manifest["corpus"]["sha"]
     if not COMMIT.fullmatch(commit):
@@ -216,7 +279,7 @@ def rebuild(root: Path, release: Path, program: str, engine_bin: str) -> str:
     if known.returncode:
         raise RebuildError(f"commit {commit} isn't in {root}; fetch it first")
 
-    joins = entry.get("dated_rule_joins") or []
+    joins = entry.get("dated_rule_joins", [])
     joined = joined_modules(
         release, program, entry.get("joined_modules"), builder.named_joined_modules(joins)
     )
@@ -227,10 +290,10 @@ def rebuild(root: Path, release: Path, program: str, engine_bin: str) -> str:
 
     # Outside the repository, for the reason that the build gives in its main().
     with tempfile.TemporaryDirectory(prefix="rebuild-program-") as work:
-        composed = Path(work) / f"{program}.rulespec.yaml"
-        composed.write_bytes((release / composed.name).read_bytes())
+        composed = Path(work) / yaml_file.name
+        composed.write_bytes(yaml_content)
         stage = Path(work) / f"{program}.modules" / f"rulespec-{program[:2]}"
-        stage_modules(root, commit, composed.read_bytes(), joined, stage)
+        stage_modules(root, commit, yaml_content, joined, stage)
         again = Path(work) / released.name
         compile_again(stage, composed, again, engine_bin, provenance["compat"]["built_by_engine"])
         builder.stamp_provenance(again, provenance)
