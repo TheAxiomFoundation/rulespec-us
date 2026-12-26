@@ -115,8 +115,9 @@ named the issue for each open amount, with `--issue ISSUE RULE...`:
 
 The record names the commit, the script, every rule file read (sha256), those
 issues and the *stops*: rules outside the series that would go on with an amount
-of the old year. `tools/dated_rule_stops.py` can end them with that year; the
-build doesn't call it yet, and until it does no record with a stop is accepted.
+of the old year. The build ends them with that year (`tools/dated_rule_stops.py`),
+in the record or not. A program that `axiom-encode programs assemble` wrote names a
+record of its own, and the build refuses it without that record.
 
 `tests/test_program_years_guard.py` runs the script again for each pull request
 that changes a program file, a record or the series file, and refuses it if one

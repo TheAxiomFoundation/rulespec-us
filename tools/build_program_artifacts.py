@@ -51,6 +51,7 @@ import yaml
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dated_rule_join  # noqa: E402
+import dated_rule_stops  # noqa: E402
 
 MANIFEST_FORMAT_VERSION = 1
 # The compiled-artifact format generation this builder is known to work with.
@@ -462,7 +463,7 @@ def build_program(
     builds many programs.
     """
     join = None
-    if series:
+    if series or dated_rule_stops.assembled_head(root / build.spec_path):
         from axiom_compose import load_spec, with_corpus_index
 
         if modules is None:
@@ -474,6 +475,7 @@ def build_program(
         for target in scope:
             module_file(root, target)  # Refuse a bad name before anything is staged.
         join = dated_rule_join.join_dated_rules(series, scope, payloads)
+        join = dated_rule_stops.end_rules(root, build.spec_path, join, series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
         return engine_compile(root, module_path, artifact_path, engine_bin), []
