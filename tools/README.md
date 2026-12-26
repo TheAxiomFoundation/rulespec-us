@@ -52,6 +52,10 @@ A new page may print last year's amounts again: they are dropped if they equal
 last year's module, and refused if they do not. A `source_relation` stays with
 the first year's page and then carries the amounts of all the years.
 
+A SNAP program lists the modules of all the declared years, or its State stands
+in `WAITING` in `tests/test_snap_programs_fiscal_2027.py` with the reason. That
+test fails when a module is missing, and when a waiting State lists a new year.
+
 ## Check the January 2026 Colorado SNAP direct output
 
 Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
