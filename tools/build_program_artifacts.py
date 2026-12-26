@@ -11,10 +11,15 @@ version): no timestamps or randomness enter the artifacts or the manifest, so
 rebuilding the same commit yields byte-identical outputs.
 
 Modes:
-  --check      compile everything, write nothing; exit 1 if any spec outside
-               tools/known-broken-specs.txt fails (and if an allowlisted spec
-               unexpectedly succeeds, say so, so the allowlist shrinks).
-  (default)    build dist/: composed modules, stamped artifacts, manifest.json.
+  --check      compile everything in a temporary folder and leave dist/ alone;
+               exit 1 if any spec outside tools/known-broken-specs.txt fails
+               (and if an allowlisted spec unexpectedly succeeds, say so, so the
+               allowlist shrinks).
+  (default)    the same, and then write dist/: composed modules, stamped
+               artifacts, manifest.json, and the joined modules of a program
+               with two fiscal years. They replace the files of an earlier
+               build. Another file there with such a name stops the build
+               before it writes (see earlier_build).
 
 Requirements: `axiom_compose` importable, AXIOM_RULES_ENGINE_BIN pointing at an
 axiom-rules-engine binary, and this script running from (or given) the corpus
@@ -26,14 +31,17 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -55,6 +63,11 @@ EXPECTED_ARTIFACT_SCHEMA_VERSION = 2
 # the building engine's version — any engine >= this that supports the artifact
 # schema can load it. Raise only when an emitted feature demands a newer engine.
 MIN_ENGINE_VERSION = "0.1.0"
+# The publish step takes manifest.json and every file with one of these endings.
+RELEASED = (".compiled.json", ".rulespec.yaml", ".joined.tar")
+# California's archive has 0.13 MB. tools/rebuild_program.py reads no larger one,
+# so the build makes none.
+ARCHIVE_LIMIT = 16 * 1024 * 1024
 
 
 @dataclass
@@ -170,7 +183,8 @@ def engine_build_sha(engine_bin: str) -> str:
         return explicit
     try:
         # .../<engine-checkout>/target/{release,debug}/axiom-rules-engine
-        bin_path = Path(engine_bin).resolve()
+        # A bare name is found through PATH, as subprocess finds it.
+        bin_path = Path(shutil.which(engine_bin) or engine_bin).resolve(strict=True)
         for parent in bin_path.parents:
             if (parent / ".git").exists():
                 return git_output(parent, "rev-parse", "HEAD")
@@ -296,6 +310,24 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def committed_sha256(root: Path, file: Path) -> str:
+    """The sha256 of a file of ``root``, with the line ends that the commit has.
+
+    Git can give the checkout other line ends (``core.autocrlf``) and still call
+    it clean. A file with any other change, or that the commit lacks, is hashed
+    as it is, because that is what the build reads.
+    """
+    content = file.read_bytes()
+    name = file.relative_to(root).as_posix()
+    blob = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "blob", f"HEAD:./{name}"],
+        capture_output=True, check=False,
+    )
+    if blob.returncode == 0 and blob.stdout == content.replace(b"\r\n", b"\n"):
+        content = blob.stdout
+    return hashlib.sha256(content).hexdigest()
+
+
 def compose_spec(root: Path, build: SpecBuild, out_path: Path, corpus_state) -> None:
     from axiom_compose import compose, load_spec
 
@@ -350,11 +382,50 @@ def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if target in payloads:
             dated_rule_join.refuse_scalars_a_rewrite_changes(source)
-            destination.write_text(
-                yaml.safe_dump(dict(payloads[target]), sort_keys=False, width=4096)
+            # Bytes, because text would get the line ends of the building machine.
+            destination.write_bytes(
+                yaml.safe_dump(
+                    dict(payloads[target]), sort_keys=False, width=4096, encoding="utf-8"
+                )
             )
         else:
             shutil.copyfile(source, destination)
+
+
+def joined_stage(build: SpecBuild, module_path: Path) -> Path:
+    """Where ``build_program`` stages the corpus copy of a joined program."""
+    country = build.jurisdiction.split("-", 1)[0]
+    return module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+
+
+def named_joined_modules(dated_joins: list[dict]) -> list[str]:
+    """The modules that the joins rewrote: every module of every joined period."""
+    return sorted(
+        {module for join in dated_joins for period in join["periods"] for module in period["modules"]}
+    )
+
+
+def pack_joined_modules(stage: Path, dated_joins: list[dict], archive: Path) -> dict:
+    """Write the joined modules of ``stage`` to ``archive``; returns its manifest entry.
+
+    The composed YAML of a joined program gives that program only with these
+    modules, and no commit holds them. ``tools/rebuild_program.py`` reads them.
+
+    The bytes depend on the names and contents alone: sorted names, no time,
+    owner or mode of the building machine. The tar isn't compressed, because
+    compressed bytes can differ between builds of zlib.
+    """
+    modules = {}
+    with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for target in named_joined_modules(dated_joins):
+            content = module_file(stage, target).read_bytes()
+            member = tarfile.TarInfo(module_file(Path(), target).as_posix())
+            member.size, member.mode = len(content), 0o644
+            tar.addfile(member, io.BytesIO(content))
+            modules[target] = hashlib.sha256(content).hexdigest()
+    if archive.stat().st_size > ARCHIVE_LIMIT:
+        raise RuntimeError(f"{archive.name} has more than {ARCHIVE_LIMIT} bytes")
+    return {"archive": archive.name, "archive_sha256": sha256_file(archive), "modules": modules}
 
 
 def build_program(
@@ -414,14 +485,14 @@ def build_program(
     if outside:
         # The join was decided on `scope`; a module outside it was not checked.
         raise RuntimeError(f"composed imports are outside the joined scope: {outside}")
-    country = build.jurisdiction.split("-", 1)[0]
-    stage = module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+    stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
     for entry in join.report:
         for period in entry["periods"]:
             period["modules"] = {
-                target: sha256_file(module_file(root, target)) for target in period["modules"]
+                target: committed_sha256(root, module_file(root, target))
+                for target in period["modules"]
             }
     return engine_version, list(join.report)
 
@@ -441,10 +512,19 @@ def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) ->
     return match.group(1) if match else "unknown"
 
 
+def exact_float(text: str) -> float:
+    """A JSON number with a point or an exponent, unless Python would round it."""
+    if Decimal(repr(float(text))) != Decimal(text):
+        raise RuntimeError(f"the program has a number that would be rounded: {text}")
+    return float(text)
+
+
 def stamp_provenance(artifact: Path, provenance: dict) -> None:
-    data = json.loads(artifact.read_text())
-    data.setdefault("metadata", {})["provenance"] = provenance
-    artifact.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n")
+    data = json.loads(artifact.read_bytes(), parse_float=exact_float)
+    if not isinstance(data.setdefault("metadata", {}), dict):
+        raise RuntimeError(f"{artifact.name}: metadata isn't an object")
+    data["metadata"]["provenance"] = provenance
+    artifact.write_bytes((json.dumps(data, indent=2, sort_keys=False) + "\n").encode())
 
 
 def load_allowlist(root: Path) -> set[str]:
@@ -458,21 +538,77 @@ def load_allowlist(root: Path) -> set[str]:
     }
 
 
+def earlier_build(dist: Path) -> list[Path]:
+    """The files of an earlier build in ``dist``, which this one replaces.
+
+    A program of that build may be gone, or list one fiscal year now, and the
+    publish step would release the file that it left. A file is the build's own
+    if the manifest there gives its name and its sha256; the manifest is, if it
+    has the fields that ``assemble_manifest`` writes. Any other file that the
+    publish step would take, a link among them, stops the build. So does one with
+    such a name in capitals, which on some systems is the same file.
+    """
+    if dist.is_symlink() or (dist.exists() and not dist.is_dir()):
+        raise SystemExit(f"{dist} isn't a plain folder; nothing was written")
+    manifest = dist / "manifest.json"
+    found = [
+        file for file in (sorted(dist.iterdir()) if dist.exists() else [])
+        if file.name.lower() == manifest.name or file.name.lower().endswith(RELEASED)
+    ]
+    own = set()
+    try:
+        recorded = json.loads(manifest.read_bytes())
+        if recorded.keys() != assemble_manifest([], {}, "", "", "", {}, 0).keys():
+            raise ValueError("another manifest")
+        for entry in recorded["programs"]:
+            joined = entry.get("joined_modules", {})
+            own |= {
+                (entry["artifact"], entry["artifact_sha256"]),
+                (entry["rulespec"], entry["rulespec_sha256"]),
+                (joined.get("archive"), joined.get("archive_sha256")),
+            }
+        own.add((manifest.name, sha256_file(manifest)))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        pass  # Not a manifest of this build, so it stops the build too.
+    if other := [
+        file.name for file in found
+        if file.is_symlink() or not file.is_file() or (file.name, sha256_file(file)) not in own
+    ]:
+        raise SystemExit(
+            f"{dist} has files that aren't an earlier build's, or were changed since: "
+            f"{', '.join(other)}. Nothing was written or removed; move them away or "
+            "name another folder with --dist."
+        )
+    # The manifest last: if their removal stops halfway, it still names the others.
+    return sorted(found, key=lambda file: file == manifest)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--dist", type=Path, default=None)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    # Compose and compile in a neutral temp directory OUTSIDE the repo: the
+    # engine discovers additional rulespec repos by walking up from the module
+    # path, so building inside the checkout lets stray sibling checkouts leak
+    # modules into the artifact (observed: a legacy per-state repo resolving an
+    # import the pinned corpus cannot). Neutral cwd keeps local builds
+    # byte-identical to CI.
+    with tempfile.TemporaryDirectory(prefix="program-artifacts-") as workdir:
+        return build_all(args, Path(workdir))
 
+
+def build_all(args: argparse.Namespace, workdir: Path) -> int:
     root = args.root.resolve()
     engine_bin = os.environ.get("AXIOM_RULES_ENGINE_BIN")
     if not engine_bin:
         print("AXIOM_RULES_ENGINE_BIN is not set", file=sys.stderr)
         return 2
 
-    dist = (args.dist or root / "dist").resolve()
-    dist.mkdir(parents=True, exist_ok=True)
+    dist = args.dist or root / "dist"
+    if not args.check:
+        earlier_build(dist)  # Stop now rather than after every compile.
 
     builds = discover_specs(root)
     allowlist = load_allowlist(root)
@@ -511,18 +647,11 @@ def main() -> int:
             return 2
 
     manifest_programs = []
+    files: list[Path] = []
     unexpected_failures: list[str] = []
     unexpected_successes: list[str] = []
     artifact_schemas: set[int] = set()
     engine_version = "unknown"
-
-    # Compose and compile in a neutral temp directory OUTSIDE the repo: the
-    # engine discovers additional rulespec repos by walking up from the module
-    # path, so building inside the checkout lets stray sibling checkouts leak
-    # modules into the artifact (observed: a legacy per-state repo resolving an
-    # import the pinned corpus cannot). Neutral cwd keeps local builds
-    # byte-identical to CI.
-    workdir = Path(tempfile.mkdtemp(prefix="program-artifacts-"))
 
     # The pinned composer treats CorpusState as immutable and compose() as pure.
     # Parse/index this fixed checkout once, rather than once per program.
@@ -536,11 +665,18 @@ def main() -> int:
         spec_rel = str(build.spec_path)
         module_path = workdir / f"{build.artifact_name}.rulespec.yaml"
         artifact_path = workdir / f"{build.artifact_name}.compiled.json"
+        archive = workdir / f"{build.artifact_name}.joined.tar"
+        joined = {}
         try:
             print(f"BUILD {spec_rel}", flush=True)
             engine_version, dated_joins = build_program(
                 root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules
             )
+            if dated_joins:
+                joined["dated_rule_joins"] = dated_joins
+                joined["joined_modules"] = pack_joined_modules(
+                    joined_stage(build, module_path), dated_joins, archive
+                )
         except Exception as error:
             message = str(error).splitlines()[0][:200]
             if spec_rel in allowlist:
@@ -571,7 +707,7 @@ def main() -> int:
         provenance = {
             "corpus": corpus,
             "spec_path": spec_rel,
-            "spec_sha256": sha256_file(root / build.spec_path),
+            "spec_sha256": committed_sha256(root, root / build.spec_path),
             "composer_version": composer,
             "engine_version": engine_version,
             "compat": compat,
@@ -580,9 +716,7 @@ def main() -> int:
             provenance["dated_rule_joins"] = dated_joins
         stamp_provenance(artifact_path, provenance)
 
-        shutil.copy2(module_path, dist / module_path.name)
-        artifact_path = Path(shutil.copy2(artifact_path, dist / artifact_path.name))
-
+        files += [module_path, artifact_path, *([archive] if joined else [])]
         program = json.loads(artifact_path.read_text())["program"]
         manifest_programs.append(
             {
@@ -594,13 +728,15 @@ def main() -> int:
                 "outputs": build.outputs,
                 "artifact": artifact_path.name,
                 "artifact_sha256": sha256_file(artifact_path),
+                "rulespec": module_path.name,
+                "rulespec_sha256": sha256_file(module_path),
                 "compat": compat,
                 "counts": {
                     "derived": len(program.get("derived", [])),
                     "parameters": len(program.get("parameters", [])),
                     "relations": len(program.get("relations", [])),
                 },
-                **({"dated_rule_joins": dated_joins} if dated_joins else {}),
+                **joined,
             }
         )
         print(
@@ -624,7 +760,16 @@ def main() -> int:
         toolchain,
         artifact_schemas.pop() if artifact_schemas else EXPECTED_ARTIFACT_SCHEMA_VERSION,
     )
-    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if not args.check:
+        for file in earlier_build(dist):
+            file.unlink()
+        dist.mkdir(parents=True, exist_ok=True)
+        # The manifest first: if this stops halfway, the next build knows the whole files.
+        with (dist / "manifest.json").open("xb") as new:
+            new.write((json.dumps(manifest, indent=2) + "\n").encode())
+        for file in files:
+            with (dist / file.name).open("xb") as new:
+                new.write(file.read_bytes())
 
     if unexpected_successes:
         print(
@@ -634,7 +779,10 @@ def main() -> int:
     if unexpected_failures:
         print(f"{len(unexpected_failures)} spec(s) failed to build", file=sys.stderr)
         return 1
-    print(f"built {len(manifest_programs)}/{len(builds)} programs -> {dist}")
+    print(
+        f"built {len(manifest_programs)}/{len(builds)} programs"
+        + ("" if args.check else f" -> {dist}")
+    )
     return 0
 
 
