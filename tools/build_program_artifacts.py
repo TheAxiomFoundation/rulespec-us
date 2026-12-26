@@ -6,15 +6,20 @@ program (axiom-compose), compiles it to an executable artifact
 (axiom-rules-engine compile), stamps provenance into the artifact metadata, and
 writes a manifest describing everything that was built.
 
-The output is deterministic for a given (corpus SHA, composer version, engine
-version): no timestamps or randomness enter the artifacts or the manifest, so
-rebuilding the same commit yields byte-identical outputs.
+No time or random value enters the artifacts or the manifest. The same toolchain
+gives the same bytes again from a checkout that holds the same commit and nothing
+else, if it names the same origin and engine revision (see corpus_provenance and
+engine_build_sha).
 
 Modes:
-  --check      compile everything, write nothing; exit 1 if any spec outside
-               tools/known-broken-specs.txt fails (and if an allowlisted spec
-               unexpectedly succeeds, say so, so the allowlist shrinks).
-  (default)    build dist/: composed modules, stamped artifacts, manifest.json.
+  --check      compile everything in a temporary folder and leave dist/ alone;
+               exit 1 if any spec outside tools/known-broken-specs.txt fails
+               (and if an allowlisted spec unexpectedly succeeds, say so, so the
+               allowlist shrinks).
+  (default)    the same, and then write dist/: composed modules, stamped
+               artifacts, the joined modules of a program with two fiscal
+               years, and manifest.json. dist/ must be new or empty: the build
+               never removes or replaces anything in it.
 
 Requirements: `axiom_compose` importable, AXIOM_RULES_ENGINE_BIN pointing at an
 axiom-rules-engine binary, and this script running from (or given) the corpus
@@ -26,15 +31,18 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from decimal import Decimal
+from pathlib import Path, PureWindowsPath
 
 import yaml
 
@@ -55,6 +63,13 @@ EXPECTED_ARTIFACT_SCHEMA_VERSION = 2
 # the building engine's version — any engine >= this that supports the artifact
 # schema can load it. Raise only when an emitted feature demands a newer engine.
 MIN_ENGINE_VERSION = "0.1.0"
+# California's archive has 0.13 MB. tools/rebuild_program.py reads no larger one,
+# so the build makes none.
+ARCHIVE_LIMIT = 16 * 1024 * 1024
+# Files are written at paths made from this name, so no part may be empty or "..".
+MODULE = re.compile(r"[a-z]{2}(-[a-z0-9]+)*:[^./\\][^/\\]*(/[^./\\][^/\\]*)*")
+# A replacement object (git replace) would show another commit's files as this one's.
+GIT = ("git", "--no-replace-objects")
 
 
 @dataclass
@@ -100,14 +115,24 @@ def discover_specs(root: Path) -> list[SpecBuild]:
 
 def git_output(root: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        [*GIT, "-C", str(root), *args], capture_output=True, text=True, check=True
     ).stdout.strip()
+
+
+def git_blob(root: Path, commit: str, path: str) -> bytes | None:
+    """The bytes of a file in a commit, or None if the commit lacks it."""
+    blob = subprocess.run(
+        [*GIT, "-C", str(root), "cat-file", "blob", f"{commit}:{path}"],
+        capture_output=True, check=False,
+    )
+    return None if blob.returncode else blob.stdout
 
 
 def corpus_provenance(root: Path) -> dict:
     sha = git_output(root, "rev-parse", "HEAD")
-    # Untracked files (e.g. a previous dist/) don't affect what compiles;
-    # only tracked modifications make the corpus state unreproducible.
+    # Only a change to a tracked file counts, because the workflow's checkout has
+    # untracked ones (.engine-src/). An untracked spec or module compiles too, and
+    # isn't seen here.
     dirty = bool(git_output(root, "status", "--porcelain", "--untracked-files=no"))
     origin = ""
     try:
@@ -157,11 +182,11 @@ def validation_toolchain(root: Path) -> dict:
 
 
 def engine_build_sha(engine_bin: str) -> str:
-    """The git SHA of the axiom-rules-engine checkout the binary was built from.
+    """The git SHA to record for the engine: AXIOM_RULES_ENGINE_SHA, or else the
+    HEAD of the checkout around the binary.
 
-    This is real build provenance, not a pin: prefer an explicit
-    AXIOM_RULES_ENGINE_SHA (CI can set it from the engine checkout), else derive
-    it by walking up from the binary path to its git repo and reading HEAD.
+    It is the revision that the binary was built from only if that checkout
+    hasn't moved since; the pinned engine doesn't report its own.
     Returns "" if neither is available (e.g. a relocated binary) — callers must
     treat "" as "unknown", never substitute a pin.
     """
@@ -170,7 +195,8 @@ def engine_build_sha(engine_bin: str) -> str:
         return explicit
     try:
         # .../<engine-checkout>/target/{release,debug}/axiom-rules-engine
-        bin_path = Path(engine_bin).resolve()
+        # A bare name is found through PATH, as subprocess finds it.
+        bin_path = Path(shutil.which(engine_bin) or engine_bin).resolve(strict=True)
         for parent in bin_path.parents:
             if (parent / ".git").exists():
                 return git_output(parent, "rev-parse", "HEAD")
@@ -184,7 +210,7 @@ def build_compat(engine_version: str, engine_sha: str, artifact_schema: int) -> 
 
     - artifact_schema: the compiled-artifact format generation, READ BACK from
       the artifact the engine actually emitted — never a hardcoded claim.
-    - built_by_engine: pure provenance (version + real build sha) — never gates.
+    - built_by_engine: pure provenance (version + engine_build_sha) — never gates.
     - requires_engine: the negotiation floor. It carries BOTH dimensions,
       because they move independently and only one of them gates:
 
@@ -273,7 +299,7 @@ def assemble_manifest(
         "corpus": corpus,
         "composer_version": composer,
         # Kept for backward compatibility (was the only engine identity);
-        # `engine.git_sha` is the real, non-stale one consumers should read.
+        # `engine.git_sha` tells two builds of one version apart (engine_build_sha).
         "engine_version": engine_version,
         "engine": {"version": engine_version, "git_sha": engine_sha},
         # The pins the repo is VALIDATED against — provenance of validation, not
@@ -296,6 +322,21 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def committed_sha256(root: Path, file: Path) -> str:
+    """The sha256 of a file of ``root``, with the line ends that the commit has.
+
+    Git can give the checkout other line ends (``core.autocrlf``) and still call
+    it clean. A file with any other change, or that the commit lacks, is hashed
+    as it is, because that is what the build reads.
+    """
+    content = file.read_bytes()
+    name = file.relative_to(root).as_posix()
+    committed = git_blob(root, "HEAD", f"./{name}")
+    if committed == content.replace(b"\r\n", b"\n"):
+        content = committed
+    return hashlib.sha256(content).hexdigest()
+
+
 def compose_spec(root: Path, build: SpecBuild, out_path: Path, corpus_state) -> None:
     from axiom_compose import compose, load_spec
 
@@ -316,6 +357,11 @@ def spec_import_roots(spec) -> tuple[str, ...]:
 
 
 def module_file(root: Path, target: str) -> Path:
+    """Where ``root`` holds a module. The build and the rebuild both ask here, so
+    that no name leads out of a folder that they write."""
+    # On Windows "us:C:/x" would be a file on drive C.
+    if not MODULE.fullmatch(target) or PureWindowsPath(target.split(":", 1)[1]).drive:
+        raise ValueError(f"{target!r} doesn't name a module")
     jurisdiction, path = target.split(":", 1)
     return root / jurisdiction / f"{path}.yaml"
 
@@ -350,11 +396,50 @@ def stage_joined_corpus(root: Path, stage: Path, scope, payloads) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if target in payloads:
             dated_rule_join.refuse_scalars_a_rewrite_changes(source)
-            destination.write_text(
-                yaml.safe_dump(dict(payloads[target]), sort_keys=False, width=4096)
+            # Bytes, because text would get the line ends of the building machine.
+            destination.write_bytes(
+                yaml.safe_dump(
+                    dict(payloads[target]), sort_keys=False, width=4096, encoding="utf-8"
+                )
             )
         else:
             shutil.copyfile(source, destination)
+
+
+def joined_stage(build: SpecBuild, module_path: Path) -> Path:
+    """Where ``build_program`` stages the corpus copy of a joined program."""
+    country = build.jurisdiction.split("-", 1)[0]
+    return module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+
+
+def named_joined_modules(dated_joins: list[dict]) -> list[str]:
+    """The modules that the joins rewrote: every module of every joined period."""
+    return sorted(
+        {module for join in dated_joins for period in join["periods"] for module in period["modules"]}
+    )
+
+
+def pack_joined_modules(stage: Path, dated_joins: list[dict], archive: Path) -> dict:
+    """Write the joined modules of ``stage`` to ``archive``; returns its manifest entry.
+
+    The composed YAML of a joined program gives that program only with these
+    modules, and no commit holds them. ``tools/rebuild_program.py`` reads them.
+
+    The bytes depend on the names and contents alone: sorted names, no time,
+    owner or mode of the building machine. The tar isn't compressed, because
+    compressed bytes can differ between builds of zlib.
+    """
+    modules = {}
+    with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for target in named_joined_modules(dated_joins):
+            content = module_file(stage, target).read_bytes()
+            member = tarfile.TarInfo(module_file(Path(), target).as_posix())
+            member.size, member.mode = len(content), 0o644
+            tar.addfile(member, io.BytesIO(content))
+            modules[target] = hashlib.sha256(content).hexdigest()
+    if archive.stat().st_size > ARCHIVE_LIMIT:
+        raise RuntimeError(f"{archive.name} has more than {ARCHIVE_LIMIT} bytes")
+    return {"archive": archive.name, "archive_sha256": sha256_file(archive), "modules": modules}
 
 
 def build_program(
@@ -386,6 +471,8 @@ def build_program(
         scope = dated_rule_join.import_closure(
             spec_import_roots(load_spec(root / build.spec_path)), payloads
         )
+        for target in scope:
+            module_file(root, target)  # Refuse a bad name before anything is staged.
         join = dated_rule_join.join_dated_rules(series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
@@ -414,14 +501,14 @@ def build_program(
     if outside:
         # The join was decided on `scope`; a module outside it was not checked.
         raise RuntimeError(f"composed imports are outside the joined scope: {outside}")
-    country = build.jurisdiction.split("-", 1)[0]
-    stage = module_path.parent / f"{build.artifact_name}.joined" / f"rulespec-{country}"
+    stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
     for entry in join.report:
         for period in entry["periods"]:
             period["modules"] = {
-                target: sha256_file(module_file(root, target)) for target in period["modules"]
+                target: committed_sha256(root, module_file(root, target))
+                for target in period["modules"]
             }
     return engine_version, list(join.report)
 
@@ -441,10 +528,19 @@ def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) ->
     return match.group(1) if match else "unknown"
 
 
+def exact_float(text: str) -> float:
+    """A JSON number with a point or an exponent, unless Python would round it."""
+    if Decimal(repr(float(text))) != Decimal(text):
+        raise RuntimeError(f"the program has a number that would be rounded: {text}")
+    return float(text)
+
+
 def stamp_provenance(artifact: Path, provenance: dict) -> None:
-    data = json.loads(artifact.read_text())
-    data.setdefault("metadata", {})["provenance"] = provenance
-    artifact.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n")
+    data = json.loads(artifact.read_bytes(), parse_float=exact_float)
+    if not isinstance(data.setdefault("metadata", {}), dict):
+        raise RuntimeError(f"{artifact.name}: metadata isn't an object")
+    data["metadata"]["provenance"] = provenance
+    artifact.write_bytes((json.dumps(data, indent=2, sort_keys=False) + "\n").encode())
 
 
 def load_allowlist(root: Path) -> set[str]:
@@ -464,15 +560,44 @@ def main() -> int:
     parser.add_argument("--dist", type=Path, default=None)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    # Compose and compile in a neutral temp directory OUTSIDE the repo: the
+    # engine discovers additional rulespec repos by walking up from the module
+    # path, so building inside the checkout lets stray sibling checkouts leak
+    # modules into the artifact (observed: a legacy per-state repo resolving an
+    # import the pinned corpus cannot). Neutral cwd keeps local builds
+    # byte-identical to CI.
+    dist = args.dist or args.root / "dist"
+    # tempfile tries a folder by writing a file there, so look at the named ones first.
+    # samefile, because one folder can have two names (letter case, a second mount).
+    named = [os.environ[name] for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)]
+    for folder in (*named, None):
+        temporary = Path(folder or tempfile.gettempdir()).resolve()
+        if not (dist.exists() and temporary.is_dir()):
+            continue
+        if any(place.samefile(dist) for place in (temporary, *temporary.parents)):
+            raise SystemExit(
+                f"The temporary folder {temporary} is the output folder or inside it; "
+                "nothing was written. Give another folder with --dist, or set TMPDIR."
+            )
+    with tempfile.TemporaryDirectory(prefix="program-artifacts-") as workdir:
+        return build_all(args, Path(workdir))
 
+
+def build_all(args: argparse.Namespace, workdir: Path) -> int:
     root = args.root.resolve()
     engine_bin = os.environ.get("AXIOM_RULES_ENGINE_BIN")
     if not engine_bin:
         print("AXIOM_RULES_ENGINE_BIN is not set", file=sys.stderr)
         return 2
 
-    dist = (args.dist or root / "dist").resolve()
-    dist.mkdir(parents=True, exist_ok=True)
+    dist = args.dist or root / "dist"
+    if not args.check and (
+        dist.is_symlink() or dist.exists() and (not dist.is_dir() or any(dist.iterdir()))
+    ):
+        raise SystemExit(
+            f"{dist} is a link, a file or a folder that isn't empty; nothing was "
+            "written. Give a new or empty folder with --dist."
+        )
 
     builds = discover_specs(root)
     allowlist = load_allowlist(root)
@@ -490,7 +615,7 @@ def main() -> int:
     elif toolchain.get("axiom_rules_engine_ref") and engine_sha != toolchain["axiom_rules_engine_ref"]:
         print(
             f"WARN: built engine {engine_sha[:12]} != validation pin "
-            f"{toolchain['axiom_rules_engine_ref'][:12]} — stamping the real build sha",
+            f"{toolchain['axiom_rules_engine_ref'][:12]} — stamping the former",
             file=sys.stderr,
         )
 
@@ -511,18 +636,11 @@ def main() -> int:
             return 2
 
     manifest_programs = []
+    files: list[Path] = []
     unexpected_failures: list[str] = []
     unexpected_successes: list[str] = []
     artifact_schemas: set[int] = set()
     engine_version = "unknown"
-
-    # Compose and compile in a neutral temp directory OUTSIDE the repo: the
-    # engine discovers additional rulespec repos by walking up from the module
-    # path, so building inside the checkout lets stray sibling checkouts leak
-    # modules into the artifact (observed: a legacy per-state repo resolving an
-    # import the pinned corpus cannot). Neutral cwd keeps local builds
-    # byte-identical to CI.
-    workdir = Path(tempfile.mkdtemp(prefix="program-artifacts-"))
 
     # The pinned composer treats CorpusState as immutable and compose() as pure.
     # Parse/index this fixed checkout once, rather than once per program.
@@ -536,11 +654,18 @@ def main() -> int:
         spec_rel = str(build.spec_path)
         module_path = workdir / f"{build.artifact_name}.rulespec.yaml"
         artifact_path = workdir / f"{build.artifact_name}.compiled.json"
+        archive = workdir / f"{build.artifact_name}.joined.tar"
+        joined = {}
         try:
             print(f"BUILD {spec_rel}", flush=True)
             engine_version, dated_joins = build_program(
                 root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules
             )
+            if dated_joins:
+                joined["dated_rule_joins"] = dated_joins
+                joined["joined_modules"] = pack_joined_modules(
+                    joined_stage(build, module_path), dated_joins, archive
+                )
         except Exception as error:
             message = str(error).splitlines()[0][:200]
             if spec_rel in allowlist:
@@ -571,7 +696,7 @@ def main() -> int:
         provenance = {
             "corpus": corpus,
             "spec_path": spec_rel,
-            "spec_sha256": sha256_file(root / build.spec_path),
+            "spec_sha256": committed_sha256(root, root / build.spec_path),
             "composer_version": composer,
             "engine_version": engine_version,
             "compat": compat,
@@ -580,9 +705,7 @@ def main() -> int:
             provenance["dated_rule_joins"] = dated_joins
         stamp_provenance(artifact_path, provenance)
 
-        shutil.copy2(module_path, dist / module_path.name)
-        artifact_path = Path(shutil.copy2(artifact_path, dist / artifact_path.name))
-
+        files += [module_path, artifact_path, *([archive] if joined else [])]
         program = json.loads(artifact_path.read_text())["program"]
         manifest_programs.append(
             {
@@ -594,13 +717,14 @@ def main() -> int:
                 "outputs": build.outputs,
                 "artifact": artifact_path.name,
                 "artifact_sha256": sha256_file(artifact_path),
+                "rulespec_sha256": sha256_file(module_path),
                 "compat": compat,
                 "counts": {
                     "derived": len(program.get("derived", [])),
                     "parameters": len(program.get("parameters", [])),
                     "relations": len(program.get("relations", [])),
                 },
-                **({"dated_rule_joins": dated_joins} if dated_joins else {}),
+                **joined,
             }
         )
         print(
@@ -624,7 +748,15 @@ def main() -> int:
         toolchain,
         artifact_schemas.pop() if artifact_schemas else EXPECTED_ARTIFACT_SCHEMA_VERSION,
     )
-    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if not args.check:
+        # "xb" never replaces a file, also one that came since the look at dist/ above.
+        # The manifest is last, so a folder without one isn't a whole build.
+        files.append(workdir / "manifest.json")
+        files[-1].write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
+        dist.mkdir(parents=True, exist_ok=True)
+        for file in files:
+            with (dist / file.name).open("xb") as new:
+                new.write(file.read_bytes())
 
     if unexpected_successes:
         print(
@@ -634,7 +766,10 @@ def main() -> int:
     if unexpected_failures:
         print(f"{len(unexpected_failures)} spec(s) failed to build", file=sys.stderr)
         return 1
-    print(f"built {len(manifest_programs)}/{len(builds)} programs -> {dist}")
+    print(
+        f"built {len(manifest_programs)}/{len(builds)} programs"
+        + ("" if args.check else f" -> {dist}")
+    )
     return 0
 
 
