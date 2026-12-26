@@ -792,3 +792,20 @@ If the module already holds a `pending` record on a new fingerprint, the stage
 step overwrites it, so stage that record again, citing an open issue, in a third
 pull request. A consume pull request can't add one, because activating a
 `pending` record must leave none behind.
+
+# Table for a section that is encoded in parts
+
+`section_coverage.py` lists every stored paragraph of a section beside the rule
+file that holds it, "nothing to compute" or "open", and gives text that no
+paragraph row holds a line of its own. Paste its output into the pull request.
+
+```bash
+python tools/section_coverage.py us/regulation/7/273/9 --corpus ../axiom-corpus --said said.txt
+```
+
+`--corpus` is an axiom-corpus checkout, or a folder in that form, which holds
+the pinned release's selector, the section's row file and its lock. `said.txt`
+is the short list of paragraphs without a rule file, each with a state and a
+reason; the head of the script shows its form. The exit code is 1 if a line has
+no statement. If `axiom_encode` is installed, its own checks also compare the
+input and rule names of the section's files.
