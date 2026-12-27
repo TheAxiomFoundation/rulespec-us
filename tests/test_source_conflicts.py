@@ -302,11 +302,36 @@ def test_blank_strings_rejected(tmp_path):
         assert any(f".{field} must be a non-blank string" in issue for issue in check(ctx, entry(**{field: "  "}))), field
 
 
-@pytest.mark.parametrize("path", ["US/statute/42/403", "us/statute", "/us/statute/42", "us/statute/42/", "us//statute/42"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "US/statute/42/403",
+        "us/statute",
+        "/us/statute/42",
+        "us/statute/42/",
+        "us//statute/42",
+        "us/statute/42/ 403",
+        "us/statute/42/403 ",
+        "us/statute/42/403  a",
+        "us/statute/42/7 ..",
+        "us/statute/42/7 .a",
+        "us/statute/42/7 -a",
+        "us/statute/42/403\ta",
+        "us/statute/42/403\n",
+        "us /statute/42/403",
+        "us/statute /42/403",
+    ],
+)
 def test_corpus_citation_path_canonical(tmp_path, path):
     bad = entry()
     bad["texts"][0]["corpus_citation_path"] = path
     assert any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), bad))
+
+
+def test_corpus_citation_path_with_spaces_in_a_segment(tmp_path):
+    good = entry()
+    good["texts"][0]["corpus_citation_path"] = "us-ak/regulation/aac/title-7/chapter-45/7 AAC 45.525"
+    assert not any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), good))
 
 
 def test_needs_a_provision(tmp_path):
