@@ -28,6 +28,7 @@ ANSWER = {
     **{"entity": "Household", "dtype": "Money", "period": "Month", "unit": "USD"},
     **{"effective_from": FIRST, "effective_to": LAST},
 }
+SAYS = f"answer_benefit: the program file says {FIRST} to {LAST}, the compiled program"
 SPEC = {**SMALL_SPEC, "outputs": ["answer_benefit"], "transformations": [ANSWER]}
 ONE_YEAR = {**SPEC, "scope": {"federal": ["statutes/1", "policies/a/y1"]}}
 
@@ -65,8 +66,7 @@ def test_a_last_day_is_kept_or_the_build_fails(tmp_path: Path, engine: str, spec
     try:
         artifact = build(small_corpus(tmp_path), spec, tmp_path / "out", engine, SMALL_SERIES)
     except RuntimeError as error:
-        said = f"answer_benefit answers from {FIRST} to {LAST} in spec.yaml. The compiled program has other days"
-        assert said in str(error)
+        assert str(error) == f"{SAYS} [[('{FIRST}', None)]]"
     else:
         ends(engine, artifact, last)
 
@@ -134,13 +134,13 @@ def test_the_two_days_of_the_entry_pass(tmp_path: Path) -> None:
     ],
 )
 def test_any_other_days_are_refused(tmp_path: Path, derived: list) -> None:
-    with pytest.raises(RuntimeError, match="answer_benefit answers from 2025-10-01 to 2026-11-01 in fy-2026.yaml"):
+    with pytest.raises(RuntimeError, match=SAYS):
         check(tmp_path, SPEC, derived)
 
 
 def test_a_parameter_of_the_same_name_is_refused(tmp_path: Path) -> None:
     """The engine would read it instead of the answer."""
-    with pytest.raises(RuntimeError, match="has other days"):
+    with pytest.raises(RuntimeError, match=SAYS):
         check(tmp_path, SPEC, [compiled((FIRST, LAST))], [compiled((FIRST, None))])
 
 

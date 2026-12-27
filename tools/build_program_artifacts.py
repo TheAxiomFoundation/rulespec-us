@@ -557,8 +557,8 @@ def check_last_days(spec_path: Path, artifact: Path) -> None:
         ]
         if compiled != [stated]:
             raise RuntimeError(
-                f"{entry.get('name')} answers from {stated[0][0]} to {stated[0][1]} in {spec_path.name}. "
-                f"The compiled program has other days for it (one list for each rule): {compiled}"
+                f"{entry.get('name')}: the program file says {stated[0][0]} to {stated[0][1]}, "
+                f"the compiled program {compiled}"
             )
 
 

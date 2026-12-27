@@ -113,14 +113,14 @@ that brings it, and refuses it if one byte differs. It refuses every change to a
 program file, because nothing in this repository can check the assembler's work yet.
 Both may go back to what main had before.
 
+A series has two periods so far. For a third one the script needs a further step.
+
 ### The last day of an answer
 
 An entry under `transformations` in a program file can have an `effective_to`. After
 the engine ran, the build looks at the compiled program: the entry has to be exactly
 one rule with one version, and with the first and last day of the file. Otherwise the
 build fails. The composer that is pinned today drops the last day without a message.
-
-A series has two periods so far. For a third one the script needs a further step.
 
 ## Check the January 2026 Colorado SNAP direct output
 
