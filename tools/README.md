@@ -104,16 +104,17 @@ python tools/extend_program_years.py \
 ```
 
 It reads a commit of main and writes one series entry for each `--join`. The same
-commit and arguments give the same bytes. The later file must be signed: an encoding
-manifest has to record it with this content. The script doesn't check that for the
-older file. It picks none of two files with one rule name: it says why and writes
-nothing. It writes no program file.
+commit and arguments give the same bytes. An encoding manifest has to record the later
+file with this content. The script doesn't check the manifest's signature, and it asks
+for no manifest of the older file. It picks none of two files with one rule name: it
+says why and writes nothing. It writes no program file.
 
 `tests/test_program_years_guard.py` derives each new entry again for the pull request
 that brings it, and refuses it if one byte differs. It refuses every change to a program
-file, because nothing in this repository can check one yet. That holds for the tariff
-schedule too, whose programs `tools/generate_schedule_compositions.py` writes. In both
-cases, main's last change of the file may be undone.
+file, because it has no check for one yet. That holds for the tariff schedule too:
+`tools/generate_schedule_compositions.py` writes its programs and can compare them
+(`--check`), but the guard doesn't ask it. In both cases, main's last change of the
+file may be undone.
 
 A series has two periods so far. For a third one the script needs a further step.
 

@@ -222,12 +222,12 @@ def test_what_decides_does_not_change_together_with_the_series(repo, path) -> No
 
 def test_the_script_of_the_base_judges_a_change(repo) -> None:
     tools = {name: (ROOT / name).read_text() for name in years.OWN if name.startswith("tools/")}
-    repo.write({**tools, years.SCRIPT: tools[years.SCRIPT].replace("can check a change", "looks at a change")})
+    repo.write({**tools, years.SCRIPT: tools[years.SCRIPT].replace("this guard has no check", "the older guard has no check")})
     base = repo.commit("a script with another wording")
     repo.write({SPEC: f"# Tax\n{PROGRAM}"})
     head = years.Commit(repo.root, repo.commit("by hand"))
     (found,) = years.findings_by_base(repo.root, base, head)
-    assert "nothing in this repository looks at a change to a program file yet" in found
+    assert "the older guard has no check for a program file yet" in found
 
 
 def test_the_check_of_the_encoder_can_ask(repo) -> None:

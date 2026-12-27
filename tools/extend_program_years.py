@@ -13,15 +13,15 @@ same commit and arguments give the same bytes.
 
 It never writes a formula and never picks one of two files that define the same
 name. Where it would have to, it stops and says why; the refusals of
-dated_rule_join.py are among them. NEW must be signed: an encoding manifest has to
-record it with this content. OLD isn't checked for that. The script writes no
-program file.
+dated_rule_join.py are among them. An encoding manifest has to record NEW with this
+content; the script doesn't check the manifest's signature, nor OLD's manifest. It
+writes no program file.
 
 ``findings_by_base`` is the guard, which tests/test_program_years_guard.py runs, with
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
-refused, because nothing here can check one yet. In both cases main's last change of
+refused, because the guard has no check for one yet. In both cases main's last change of
 the file may be undone.
 """
 
@@ -492,7 +492,7 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
 
 
 NO_WAY = (
-    "nothing in this repository can check a change to a program file yet. So none passes, "
+    "this guard has no check for a program file yet. So no change passes, "
     "only undoing main's last change of that file"
 )
 
