@@ -180,15 +180,17 @@ def test_mains_last_change_of_a_file_may_be_undone(repo) -> None:
     assert found.startswith(SPEC)
 
 
-def test_an_older_state_of_a_program_is_refused(repo) -> None:
+def test_only_the_last_change_may_be_undone_and_only_whole(repo) -> None:
     for year in ("2027", "2028"):
         repo.write({SPEC: f"# {year}\n{PROGRAM}"})
         base = repo.commit(year)
     repo.write({SPEC: f"# 2027\n{PROGRAM}"})
     assert repo.problems(base) == []
-    repo.write({SPEC: PROGRAM})
-    (found,) = repo.problems(base)
-    assert found.startswith(SPEC)
+    two_changes_back, one_byte_more = PROGRAM, f"# 2027\n{PROGRAM}\n"
+    for text in (two_changes_back, one_byte_more):
+        repo.write({SPEC: text})
+        (found,) = repo.problems(base)
+        assert found.startswith(SPEC)
 
 
 def test_a_series_entry_replaced_or_removed_is_refused(repo) -> None:
