@@ -83,11 +83,16 @@ class SpecBuild:
 
 
 class _SpecLoader(yaml.SafeLoader):
-    """Refuses a key that stands twice. YAML would drop the first one without a message."""
+    """Refuses a key that stands twice. YAML would drop the first one without a message.
+
+    A merge key (``<<``) is refused too, because it can bring such keys along unseen.
+    """
 
     def construct_mapping(self, node, deep=False):
         keys = [key.value for key, _ in node.value]
         for place, (key, _) in enumerate(node.value):
+            if key.tag == "tag:yaml.org,2002:merge":
+                raise ValueError(f"a program file can't have a merge key (<<){key.start_mark}")
             if key.value in keys[:place]:
                 raise ValueError(f"the key {key.value} stands twice{key.start_mark}")
         return super().construct_mapping(node, deep)

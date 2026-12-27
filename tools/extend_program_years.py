@@ -11,18 +11,18 @@ NEW`` it writes one more yearly series, derived from the two files, into
 ``.axiom/dated-rule-series.json`` under ``--out`` (by default the repository). The
 same commit and arguments give the same bytes.
 
-It never writes a formula and never picks one of two files that define the same
-name. Where it would have to, it stops and says why; the refusals of
-dated_rule_join.py are among them. An encoding manifest has to record NEW with this
-content; the script doesn't check the manifest's signature, nor OLD's manifest. It
-writes no program file.
+It joins the rules that both files have. It stops and says why if another file of the
+agency has one of them too, with a version that starts in one of the two years, or if
+dated_rule_join.py refuses. It doesn't look for a second file with a rule that only NEW
+has. An encoding manifest has to record NEW with this content; the script doesn't check
+the manifest's signature, nor OLD's manifest. It writes no formula and no program file.
 
 ``findings_by_base`` is the guard, which tests/test_program_years_guard.py runs, with
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
 refused, because the guard has no check for one yet. In both cases main's last change of
-the file may be undone.
+the file may be undone, but no file may be taken away.
 """
 
 from __future__ import annotations
@@ -315,15 +315,15 @@ def _refuse_a_second_file(
     """Refuse if another file of the agency has one of the names from the same days on."""
     own = module_path(module)
     for path in tree.under(f"us/policies/{_agency(module)}"):
-        text = "" if path.endswith(".test.yaml") or not path.endswith(".yaml") else tree.text(path)
-        if path == own or not any(name in text for name in names):
+        if path == own or path.endswith(".test.yaml") or not path.endswith(".yaml"):
             continue
-        for rule in join_tool._rules(yaml.load(text, Loader=_LOADER) or {}):
+        for rule in join_tool._rules(yaml.load(tree.text(path), Loader=_LOADER) or {}):
             if rule.get("name") not in names or rule.get("kind") not in join_tool.JOINABLE_KINDS:
                 continue
-            # A rule with one version may write it without the list.
-            for version in rule.get("versions") or [rule] * ("effective_from" in rule):
-                if first <= join_tool._date(version.get("effective_from"), f"{path}#{rule['name']}") <= last:
+            # The engine also reads one version without the list, and the short `from`.
+            for version in rule.get("versions") or [rule]:
+                start = version.get("effective_from", version.get("from"))
+                if first <= join_tool._date(start, f"{path}#{rule['name']}") <= last:
                     raise YearsError(f"{rule['name']} is in {own} and in {path}; the script picks none")
 
 
@@ -493,12 +493,15 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
 
 NO_WAY = (
     "this guard has no check for a program file yet. So no change passes, "
-    "only undoing main's last change of that file"
+    "only undoing main's last change of that file, and never taking the file away"
 )
 
 
 def _undoes_the_last_change(before: Commit, head: Tree, path: str) -> bool:
-    """Whether the file is again what it was before main's last change of it."""
+    """Whether the file is again what it was before main's last change of it.
+
+    A file that is gone doesn't count, also if that change had added it.
+    """
     changes = git(before.root, "rev-list", "--first-parent", before.sha, "--", path).split()
     if not changes or head.text(path) is None:
         return False

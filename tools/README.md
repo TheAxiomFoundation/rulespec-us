@@ -106,15 +106,18 @@ python tools/extend_program_years.py \
 It reads a commit of main and writes one series entry for each `--join`. The same
 commit and arguments give the same bytes. An encoding manifest has to record the later
 file with this content. The script doesn't check the manifest's signature, and it asks
-for no manifest of the older file. It picks none of two files with one rule name: it
-says why and writes nothing. It writes no program file.
+for no manifest of the older file. It writes no program file.
+
+It joins the rules that both files have. If another file of the agency has one of them
+too, with a version that starts in one of the two years, it says so and writes nothing.
+It doesn't look for a second file with a rule that only the later file has.
 
 `tests/test_program_years_guard.py` derives each new entry again for the pull request
 that brings it, and refuses it if one byte differs. It refuses every change to a program
 file, because it has no check for one yet. That holds for the tariff schedule too:
 `tools/generate_schedule_compositions.py` writes its programs and can compare them
 (`--check`), but the guard doesn't ask it. In both cases, main's last change of the
-file may be undone.
+file may be undone. Taking a file away is refused, also if that change had added it.
 
 A series has two periods so far. For a third one the script needs a further step.
 
@@ -127,7 +130,8 @@ compiled program must have it as one rule with one version, and with the first a
 last day of the file. Every other last day is refused. No program file has one yet, and
 the composer that is pinned today would drop it without a message.
 
-The build also refuses a program file in which a key stands twice.
+The build also refuses a program file in which a key stands twice, or one with a merge
+key (`<<`), which could hide that.
 
 ## Check the January 2026 Colorado SNAP direct output
 

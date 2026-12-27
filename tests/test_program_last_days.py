@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -226,15 +227,32 @@ def test_a_program_without_a_last_day_is_left_alone(tmp_path: Path) -> None:
     check(tmp_path, SMALL_SPEC, [])
 
 
-def test_a_key_that_stands_twice_is_refused(tmp_path: Path) -> None:
-    """YAML would keep the second list and drop the first one, with its last day."""
-    without = {key: value for key, value in ANSWER.items() if key != "effective_to"}
-    text = yaml.safe_dump(SPEC, sort_keys=False) + yaml.safe_dump({"transformations": [without]}, sort_keys=False)
-    assert builder.yaml.safe_load(text)["transformations"] == [without]
-    with pytest.raises(ValueError, match="the key transformations stands twice.*fy-2026.yaml"):
-        check(tmp_path, text, [compiled((FIRST, None))])
+# YAML would keep the second list and drop the first one, with its last day.
+WITHOUT = {key: value for key, value in ANSWER.items() if key != "effective_to"}
+TWICE = "".join(yaml.safe_dump({"transformations": [entry]}, sort_keys=False) for entry in (ANSWER, WITHOUT))
+HIDDEN = [
+    (TWICE, "the key transformations stands twice"),
+    ("<<:\n" + textwrap.indent(TWICE, "  "), "can't have a merge key"),
+]
+
+
+def hiding(text: str) -> str:
+    """A program file with a last day that YAML loses."""
+    text = yaml.safe_dump({**SMALL_SPEC, "outputs": ["answer_benefit"]}, sort_keys=False) + text
+    assert yaml.safe_load(text)["transformations"] == [WITHOUT]
+    return text
+
+
+@pytest.mark.parametrize(("text", "said"), HIDDEN)
+def test_the_comparison_refuses_what_hides_a_last_day(tmp_path: Path, text: str, said: str) -> None:
+    with pytest.raises(ValueError, match=f"{said}.*fy-2026.yaml"):
+        check(tmp_path, hiding(text), [compiled((FIRST, None))])
+
+
+@pytest.mark.parametrize(("text", "said"), HIDDEN)
+def test_the_search_for_programs_refuses_it_too(tmp_path: Path, text: str, said: str) -> None:
     file = tmp_path / "programs/us/small/fy-2026.yaml"
     file.parent.mkdir(parents=True)
-    file.write_text(text)
-    with pytest.raises(ValueError, match="the key transformations stands twice.*fy-2026.yaml"):
+    file.write_text(hiding(text))
+    with pytest.raises(ValueError, match=f"{said}.*fy-2026.yaml"):
         builder.discover_specs(tmp_path)

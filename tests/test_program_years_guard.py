@@ -193,6 +193,35 @@ def test_only_the_last_change_may_be_undone_and_only_whole(repo) -> None:
         assert found.startswith(SPEC)
 
 
+@pytest.mark.parametrize(("restored", "edited"), [(SPEC, NEW_SPEC), (NEW_SPEC, SPEC)])
+def test_each_of_two_programs_is_judged_by_itself(repo, restored, edited) -> None:
+    repo.write({NEW_SPEC: PROGRAM})
+    repo.commit("a second program")
+    repo.write({path: f"# 2027\n{PROGRAM}" for path in (SPEC, NEW_SPEC)})
+    base = repo.commit("both change")
+    repo.write({restored: PROGRAM, edited: f"# By hand\n{PROGRAM}"})
+    assert repo.problems(base) == [f"{edited}: {years.NO_WAY}"]
+
+
+def test_the_old_file_mode_counts_and_not_mains_present_one(repo) -> None:
+    (repo.root / SPEC).chmod(0o755)
+    repo.commit("executable")
+    repo.write({SPEC: f"# 2027\n{PROGRAM}"})
+    (repo.root / SPEC).chmod(0o644)
+    base = repo.commit("another text, and no longer executable")
+    repo.write({SPEC: PROGRAM})
+    assert repo.problems(base) == [f"{SPEC}: {years.NO_WAY}"]
+    (repo.root / SPEC).chmod(0o755)
+    assert repo.problems(base) == []
+
+
+def test_a_program_file_is_not_taken_away_again(repo) -> None:
+    repo.write({NEW_SPEC: PROGRAM})
+    base = repo.commit("a second program")
+    repo.write({NEW_SPEC: None})
+    assert repo.problems(base) == [f"{NEW_SPEC}: {years.NO_WAY}"]
+
+
 def test_a_series_entry_replaced_or_removed_is_refused(repo) -> None:
     repo.script()
     text = (repo.root / years.SERIES).read_text()

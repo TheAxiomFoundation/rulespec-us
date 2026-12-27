@@ -157,6 +157,10 @@ def with_rule(payload, *rules):
 
 # A rule with one version may write it without a list.
 ONE_VERSION = {"name": "credit_amount", "kind": "parameter", "effective_from": "2027-01-01", "formula": "2400"}
+# The engine reads `from` and `to` like `effective_from` and `effective_to`.
+SHORT = {"from": "2027-01-01", "to": "2027-12-31", "formula": "2400"}
+SHORT_DATES = {"name": "credit_amount", "kind": "parameter", **SHORT}
+SHORT_DATES_IN_A_LIST = {"name": "credit_amount", "kind": "parameter", "versions": [SHORT]}
 SHARE = rule("share", "credit_amount * 0.5", kind="derived")
 SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
 FIRST_YEAR = [
@@ -193,6 +197,8 @@ FIRST_YEAR = [
         ("us:policies/irs/doc-2027/annex/again", document_2027(), "the script picks none"),
         ("us:policies/irs/another/again", document_2027(), "the script picks none"),
         ("us:policies/irs/another/again", {"rules": [ONE_VERSION]}, "the script picks none"),
+        ("us:policies/irs/another/again", {"rules": [SHORT_DATES]}, "the script picks none"),
+        ("us:policies/irs/another/again", {"rules": [SHORT_DATES_IN_A_LIST]}, "the script picks none"),
     ],
 )
 def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, payload, reason) -> None:
@@ -204,6 +210,15 @@ def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, pay
 def test_a_file_for_another_year_has_the_same_names(tree) -> None:
     tree.put("us:policies/irs/doc-2025/credit", document("2025-01-01", None, "2100", {1: 490, 2: 700}))
     assert '"irs-credit"' in tree.script()
+
+
+def test_a_name_that_is_written_with_an_escape_is_the_same_name(tree) -> None:
+    text = yaml.safe_dump({"rules": [ONE_VERSION]}, sort_keys=False)
+    escaped = text.replace("name: credit_amount", 'name: "credit\\x5famount"')
+    assert "credit_amount" not in escaped and yaml.safe_load(escaped) == yaml.safe_load(text)
+    tree["us/policies/irs/another/again.yaml"] = escaped
+    with pytest.raises(years.YearsError, match="the script picks none"):
+        tree.script()
 
 
 def test_a_relation_of_the_same_name_is_no_second_amount(tree) -> None:
