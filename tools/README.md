@@ -94,9 +94,8 @@ test fails when a module is missing, and when a waiting State lists a new year.
 
 ### Declare the later year
 
-Nobody edits a program file or the list of yearly series by hand. A program file
-comes from `axiom-encode programs assemble` alone. When the signed files of the later
-year are on main, a script declares them as the next year:
+Nobody edits the list of yearly series by hand. When the signed file of the later year
+is on main, a script declares it as the next year of the older file:
 
 ```bash
 python tools/extend_program_years.py \
@@ -105,22 +104,29 @@ python tools/extend_program_years.py \
 ```
 
 It reads a commit of main and writes one series entry for each `--join`. The same
-commit and arguments give the same bytes. It picks none of two files with one rule
-name: it says why and writes nothing.
+commit and arguments give the same bytes. The later file must be signed: an encoding
+manifest has to record it with this content. The script doesn't check that for the
+older file. It picks none of two files with one rule name: it says why and writes
+nothing. It writes no program file.
 
 `tests/test_program_years_guard.py` derives each new entry again for the pull request
-that brings it, and refuses it if one byte differs. It refuses every change to a
-program file, because nothing in this repository can check the assembler's work yet.
-Both may go back to what main had before.
+that brings it, and refuses it if one byte differs. It refuses every change to a program
+file, because nothing in this repository can check one yet. That holds for the tariff
+schedule too, whose programs `tools/generate_schedule_compositions.py` writes. In both
+cases, main's last change of the file may be undone.
 
 A series has two periods so far. For a third one the script needs a further step.
 
 ### The last day of an answer
 
 An entry under `transformations` in a program file can have an `effective_to`. After
-the engine ran, the build looks at the compiled program: the entry has to be exactly
-one rule with one version, and with the first and last day of the file. Otherwise the
-build fails. The composer that is pinned today drops the last day without a message.
+the engine ran, the build compares it with the compiled program. It can compare one
+form so far: a `derived_formula` with a name that nothing else in the program has. The
+compiled program must have it as one rule with one version, and with the first and
+last day of the file. Every other last day is refused. No program file has one yet, and
+the composer that is pinned today would drop it without a message.
+
+The build also refuses a program file in which a key stands twice.
 
 ## Check the January 2026 Colorado SNAP direct output
 

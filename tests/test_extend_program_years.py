@@ -155,6 +155,8 @@ def with_rule(payload, *rules):
     return {**payload, "rules": [*payload["rules"], *rules]}
 
 
+# A rule with one version may write it without a list.
+ONE_VERSION = {"name": "credit_amount", "kind": "parameter", "effective_from": "2027-01-01", "formula": "2400"}
 SHARE = rule("share", "credit_amount * 0.5", kind="derived")
 SINGLE = rule("single", "status == 0", kind="derived", dtype="Judgment")
 FIRST_YEAR = [
@@ -190,6 +192,7 @@ FIRST_YEAR = [
         ("us:policies/irs/doc-2026/again", document_2026(), "the script picks none"),
         ("us:policies/irs/doc-2027/annex/again", document_2027(), "the script picks none"),
         ("us:policies/irs/another/again", document_2027(), "the script picks none"),
+        ("us:policies/irs/another/again", {"rules": [ONE_VERSION]}, "the script picks none"),
     ],
 )
 def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, payload, reason) -> None:
@@ -200,6 +203,18 @@ def test_two_files_that_do_not_fit_are_refused_with_the_reason(tree, target, pay
 
 def test_a_file_for_another_year_has_the_same_names(tree) -> None:
     tree.put("us:policies/irs/doc-2025/credit", document("2025-01-01", None, "2100", {1: 490, 2: 700}))
+    assert '"irs-credit"' in tree.script()
+
+
+def test_a_relation_of_the_same_name_is_no_second_amount(tree) -> None:
+    people = rule("credit_amount", "age >= 18", "2027-01-01", kind="derived_relation")
+    tree.put("us:policies/irs/another/again", {"rules": [people]})
+    assert '"irs-credit"' in tree.script()
+
+
+def test_only_the_later_file_must_be_signed(tree) -> None:
+    tree.put(OLD, document_2026(), signed=False)
+    del tree[f".axiom/encoding-manifests/{years.module_path(OLD)[:-5]}.json"]
     assert '"irs-credit"' in tree.script()
 
 

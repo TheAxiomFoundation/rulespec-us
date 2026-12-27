@@ -13,15 +13,16 @@ same commit and arguments give the same bytes.
 
 It never writes a formula and never picks one of two files that define the same
 name. Where it would have to, it stops and says why; the refusals of
-dated_rule_join.py are among them. It writes no program file: these come from
-``axiom-encode programs assemble`` alone.
+dated_rule_join.py are among them. NEW must be signed: an encoding manifest has to
+record it with this content. OLD isn't checked for that. The script writes no
+program file.
 
 ``findings_by_base`` is the guard, which tests/test_program_years_guard.py runs, with
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
-refused, because nothing here can check the assembler's work yet. Both may go back to
-what main had before.
+refused, because nothing here can check one yet. In both cases main's last change of
+the file may be undone.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import functools
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -125,6 +127,10 @@ class Commit:
             self.read[path] = _blob(self.root, f"{self.sha}:{path}")
         return self.read[path]
 
+    def mode(self, path: str) -> str:
+        """The file's mode, such as 100644; empty if there is no such file."""
+        return git(self.root, "ls-tree", self.sha, "--", path)[:6]
+
     def under(self, folder: str) -> list[str]:
         """Every file in ``folder`` and below."""
         listed = git(self.root, "ls-tree", "-r", "-z", "--name-only", self.sha, f"{folder}/")
@@ -140,6 +146,12 @@ class Folder:
     def text(self, path: str) -> str | None:
         file = self.root / path
         return file.read_bytes().decode() if file.is_file() else None
+
+    def mode(self, path: str) -> str:
+        file = self.root / path
+        if file.is_symlink():
+            return "120000"
+        return ("100755" if os.access(file, os.X_OK) else "100644") if file.is_file() else ""
 
     def under(self, folder: str) -> list[str]:
         files = (file for file in (self.root / folder).rglob("*") if file.is_file())
@@ -307,7 +319,10 @@ def _refuse_a_second_file(
         if path == own or not any(name in text for name in names):
             continue
         for rule in join_tool._rules(yaml.load(text, Loader=_LOADER) or {}):
-            for version in rule.get("versions") or () if rule.get("name") in names else ():
+            if rule.get("name") not in names or rule.get("kind") not in join_tool.JOINABLE_KINDS:
+                continue
+            # A rule with one version may write it without the list.
+            for version in rule.get("versions") or [rule] * ("effective_from" in rule):
                 if first <= join_tool._date(version.get("effective_from"), f"{path}#{rule['name']}") <= last:
                     raise YearsError(f"{rule['name']} is in {own} and in {path}; the script picks none")
 
@@ -452,44 +467,50 @@ def changed_paths(root: Path, base: str, head: Tree) -> list[str]:
 def problems(root: Path, base: str, head: Tree) -> list[str]:
     """What the guard has against the change from the commit ``base`` to ``head``.
 
-    Only program files and the series file are looked at; the rest of the change
-    isn't judged here.
+    Only program files, records and the series file are looked at; the rest of the
+    change isn't judged here.
     """
     changed = changed_paths(root, base, head)
     before = Commit(root, base)
+    judged = [
+        path
+        for path in changed
+        if path == SERIES
+        or path.startswith(RECORDS)
+        or path.startswith("programs/") and path.endswith((".yaml", ".yml"))
+    ]
+    if judged and (own := [path for path in changed if path in OWN or path.endswith("conftest.py")]):
+        return [f"{own[0]} changes together with a program file or the series; make two changes of it"]
     found: list[str] = []
-    for path in changed:
-        if path != SERIES and not path.startswith(RECORDS):
-            if not (path.startswith("programs/") and path.endswith((".yaml", ".yml"))):
-                continue
+    for path in judged:
         try:
-            if not _main_had(before, path, head.text(path)):
+            if not _undoes_the_last_change(before, head, path):
                 found += _series_problems(before, head) if path == SERIES else [f"{path}: {NO_WAY}"]
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             found.append(f"{path}: {error}")
-    own = [path for path in changed if path in OWN or path.endswith("conftest.py")]
-    if own and SERIES in changed:
-        found.insert(0, f"{own[0]} changes together with the series; make two changes of it")
     return found
 
 
 NO_WAY = (
-    "a program file comes from `axiom-encode programs assemble` alone, and this repository can't "
-    "check its work yet. So no change passes, only the way back to what main had before"
+    "nothing in this repository can check a change to a program file yet. So none passes, "
+    "only undoing main's last change of that file"
 )
 
 
-def _main_had(before: Commit, path: str, text: str | None) -> bool:
-    """Whether the file stood on main like this, at some commit up to ``before``."""
-    if text is None:
+def _undoes_the_last_change(before: Commit, head: Tree, path: str) -> bool:
+    """Whether the file is again what it was before main's last change of it."""
+    changes = git(before.root, "rev-list", "--first-parent", before.sha, "--", path).split()
+    if not changes or head.text(path) is None:
         return False
-    line = git(before.root, "rev-list", "--first-parent", before.sha, "--", path).split()
-    return any(Commit(before.root, commit).text(path) == text for commit in line)
+    old = Commit(before.root, f"{changes[0]}^1")
+    return old.text(path) == head.text(path) and old.mode(path) == head.mode(path)
 
 
 def _series_problems(before: Commit, head: Tree) -> list[str]:
     """New entries must be the script's, and every other one stays as it is."""
     old, new = before.text(SERIES) or "", head.text(SERIES) or ""
+    if new and before.mode(SERIES) != head.mode(SERIES):
+        return [f"{SERIES}: its file mode changes"]
     return _same(SERIES, with_series(old, _pairs(old, new), head), new)
 
 
