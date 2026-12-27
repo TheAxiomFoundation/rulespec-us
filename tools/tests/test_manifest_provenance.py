@@ -193,7 +193,7 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
     for name in ("first", "second"):
         path = Path(f"{name}.yaml")
         (root / path).write_text(f"program: {name}")
-        builds.append(bpa.SpecBuild(path, "us", name, "2026", [], name, f"program: {name}".encode()))
+        builds.append(bpa.SpecBuild(path, "us", name, "2026", [], name))
     state = object()
     loads = []
     compositions = []

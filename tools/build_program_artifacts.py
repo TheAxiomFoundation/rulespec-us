@@ -116,9 +116,10 @@ class SpecBuild:
     period: str
     outputs: list[str]
     artifact_name: str
-    # The file's bytes when it was found. This script composes and checks these. The
-    # ordinary composer also reads the file itself, with every other file of the corpus.
-    content: bytes
+    # The file's path and bytes when it was found; ``as_found`` reads what isn't here.
+    # This script composes and checks these bytes. The ordinary composer also reads the
+    # file itself, with every other file of the corpus.
+    found: tuple[Path, bytes] | None = None
 
 
 class _SpecLoader(yaml.SafeLoader):
@@ -153,6 +154,16 @@ def refuse_a_link(root: Path, path: Path) -> None:
         raise RuntimeError(f"{file.name} isn't a file of its own: its path has a link or a .. in it")
 
 
+def as_found(root: Path, build: SpecBuild) -> SpecBuild:
+    """``build`` with its file's bytes. A caller may name another file, or give no bytes;
+    then they are read now."""
+    if build.found is not None and build.found[0] == build.spec_path:
+        return build
+    refuse_a_link(root, build.spec_path)
+    content = (root / build.spec_path).read_bytes()
+    return dataclasses.replace(build, found=(build.spec_path, content))
+
+
 def discover_specs(root: Path) -> list[SpecBuild]:
     builds: list[SpecBuild] = []
     for path in sorted((root / "programs").rglob("*.yaml")):
@@ -177,7 +188,7 @@ def discover_specs(root: Path) -> list[SpecBuild]:
                 period=period,
                 outputs=outputs,
                 artifact_name=f"{jurisdiction}-{program_id}",
-                content=content,
+                found=(path.relative_to(root), content),
             )
         )
     names = [b.artifact_name for b in builds]
@@ -397,11 +408,11 @@ def sha256_file(path: Path) -> str:
 
 
 def committed_sha256(root: Path, file: Path, content: bytes | None = None) -> str:
-    """The sha256 of a file of ``root``, with the line ends that the commit has.
+    """The sha256 of a file of ``root``: of its bytes in HEAD if the checkout differs from
+    them only by CRLF for LF, or else of its own bytes, which are what the build reads.
 
-    Git can give the checkout other line ends (``core.autocrlf``) and still call
-    it clean. A file with any other change, or that the commit lacks, is hashed
-    as it is, because that is what the build reads.
+    Git can give the checkout such line ends (``core.autocrlf``) and still call it
+    clean. HEAD is the one at the time of this call.
     """
     content = file.read_bytes() if content is None else content
     name = file.relative_to(root).as_posix()
@@ -412,8 +423,12 @@ def committed_sha256(root: Path, file: Path, content: bytes | None = None) -> st
 
 
 def compose_spec(root: Path, build: SpecBuild, out_path: Path, corpus_state) -> None:
+    """Compose a program with the axiom-compose that is installed. An assembled one has a
+    composer of its own, so it is refused here."""
     from axiom_compose import compose, load_spec
 
+    if is_assembled(root, build):
+        raise RuntimeError(f"{build.spec_path.name} is an assembled program: only build_program builds it")
     spec = load_spec(root / build.spec_path)
     program = compose(spec, corpus_state)
     out_path.write_bytes(program.source)
@@ -430,7 +445,8 @@ def is_assembled(root: Path, build: SpecBuild) -> bool:
     base = Path(os.path.abspath(root))
     file = base / build.spec_path
     refuse_a_link(root, file)
-    text = build.content.decode("utf-8-sig")  # A byte order mark isn't the first line's.
+    _, content = as_found(root, build).found
+    text = content.decode("utf-8-sig")  # A byte order mark isn't the first line's.
     said = text.startswith(ASSEMBLED)
     if not said and ASSEMBLED in text:
         raise RuntimeError("the line that says that the file is assembled isn't its first one")
@@ -611,6 +627,7 @@ def build_program(
     ``modules`` is ``corpus_modules(root, corpus_state)``, for a caller that
     builds many programs. The program file itself says which composer it gets.
     """
+    build = as_found(root, build)
     with tempfile.TemporaryDirectory() as workdir:
         own = is_assembled(root, build)
         composer = assembled_composer(root, Path(workdir)) if own else Composer(composer_version())
@@ -634,7 +651,7 @@ def _build_with(
 ) -> tuple[str, list[dict]]:
     """``build_program`` with the composer that ``is_assembled`` asks for, chosen before."""
     spec = Path(tempfile.mkdtemp(prefix="program-", dir=workdir)).resolve() / build.spec_path.name
-    spec.write_bytes(build.content)
+    spec.write_bytes(build.found[1])
     build = dataclasses.replace(build, spec_path=spec)  # What this script reads from here on.
     join = None
     if series:
@@ -846,7 +863,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
             "written. Give a new or empty folder with --dist."
         )
 
-    builds = discover_specs(root)
+    builds = [as_found(root, build) for build in discover_specs(root)]
     allowlist = load_allowlist(root)
     series = dated_rule_join.load_series(root)
     corpus = corpus_provenance(root)
@@ -966,7 +983,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
         provenance = {
             "corpus": corpus,
             "spec_path": spec_rel,
-            "spec_sha256": committed_sha256(root, root / build.spec_path, build.content),
+            "spec_sha256": committed_sha256(root, root / build.spec_path, build.found[1]),
             **(own_composer or {"composer_version": composer.version}),
             "engine_version": engine_version,
             "compat": compat,

@@ -162,12 +162,15 @@ def test_the_composer_is_decided_once(two, tmp_path: Path, monkeypatch) -> None:
 
 def test_a_program_is_built_from_the_file_that_was_found(two, tmp_path: Path, monkeypatch) -> None:
     # While the first program is compiled, somebody assembles the second one anew, from
-    # one module less.
+    # one module less and with a rule that has a last day.
     file = two.root / "programs/us/small/fy-2026.yaml"
 
     def compile_and_change(*rest, run=builder.engine_compile):
         spec = yaml.safe_load(file.read_text())
         spec["scope"]["federal"].pop()
+        dated = {"effective_from": "2026-01-01", "effective_to": "2026-12-31"}
+        rule = {"pattern": "derived_formula", "name": "later", "formula": "1", **dated}
+        spec["transformations"] = [*(spec.get("transformations") or []), rule]
         file.write_text(yaml.safe_dump(spec, sort_keys=False))
         assemble(two.root, "us/small")
         monkeypatch.setattr(builder, "engine_compile", run)
@@ -211,6 +214,36 @@ def test_a_link_is_refused_before_the_file_behind_it_is_read(two) -> None:
     file.symlink_to(two.root / "elsewhere.yaml")
     with pytest.raises(RuntimeError, match="fy-2026.yaml isn't a file of its own"):
         builder.discover_specs(two.root)
+
+
+@pytest.mark.parametrize("known", ["another path", "no bytes"])
+def test_a_caller_gets_the_file_that_it_names(two, tmp_path: Path, known: str) -> None:
+    file = two.root / "programs/us/small/fy-2026.yaml"
+    spec = yaml.safe_load(file.read_text())
+    build = found(two.root, "small")
+    spec["scope"]["federal"].pop()
+    if known == "another path":
+        file = tmp_path / "spec.yaml"
+        build = dataclasses.replace(build, spec_path=file)
+    else:
+        values = [getattr(build, field.name) for field in dataclasses.fields(build)]
+        build = builder.SpecBuild(*values[:6])
+    file.write_text(yaml.safe_dump(spec, sort_keys=False))
+    files = tmp_path / "a.yaml", tmp_path / "a.json"
+    state = importlib.import_module("axiom_compose").load_corpus_from_roots([two.root])
+    builder.build_program(two.root, build, *files, state, two.engine)
+    imports = yaml.safe_load(files[0].read_text())["imports"]
+    assert imports == [f"us:{path}" for path in spec["scope"]["federal"]]
+
+
+def test_the_ordinary_composer_gets_no_assembled_program(two, tmp_path: Path) -> None:
+    out = tmp_path / "a.yaml"
+    builder.compose_spec(two.root, found(two.root, "single"), out, None)
+    out.unlink()
+    assemble(two.root, "us/single")
+    with pytest.raises(RuntimeError, match="is an assembled program"):
+        builder.compose_spec(two.root, found(two.root, "single"), out, None)
+    assert not out.exists()
 
 
 def test_no_caller_brings_a_composer_of_its_own() -> None:
