@@ -216,13 +216,17 @@ def test_a_link_is_refused_before_the_file_behind_it_is_read(two) -> None:
         builder.discover_specs(two.root)
 
 
-@pytest.mark.parametrize("known", ["another path", "no bytes"])
+@pytest.mark.parametrize("known", ["another path", "another root", "no bytes"])
 def test_a_caller_gets_the_file_that_it_names(two, tmp_path: Path, known: str) -> None:
-    file = two.root / "programs/us/small/fy-2026.yaml"
+    root, file = two.root, two.root / "programs/us/small/fy-2026.yaml"
     spec = yaml.safe_load(file.read_text())
-    build = found(two.root, "small")
+    build = found(root, "small")
     spec["scope"]["federal"].pop()
-    if known == "another path":
+    if known == "another root":
+        root = tmp_path / "elsewhere" / root.name
+        shutil.copytree(two.root, root)
+        file = root / build.spec_path
+    elif known == "another path":
         file = tmp_path / "spec.yaml"
         build = dataclasses.replace(build, spec_path=file)
     else:
@@ -230,8 +234,8 @@ def test_a_caller_gets_the_file_that_it_names(two, tmp_path: Path, known: str) -
         build = builder.SpecBuild(*values[:6])
     file.write_text(yaml.safe_dump(spec, sort_keys=False))
     files = tmp_path / "a.yaml", tmp_path / "a.json"
-    state = importlib.import_module("axiom_compose").load_corpus_from_roots([two.root])
-    builder.build_program(two.root, build, *files, state, two.engine)
+    state = importlib.import_module("axiom_compose").load_corpus_from_roots([root])
+    builder.build_program(root, build, *files, state, two.engine)
     imports = yaml.safe_load(files[0].read_text())["imports"]
     assert imports == [f"us:{path}" for path in spec["scope"]["federal"]]
 

@@ -116,7 +116,7 @@ class SpecBuild:
     period: str
     outputs: list[str]
     artifact_name: str
-    # The file's path and bytes when it was found; ``as_found`` reads what isn't here.
+    # The file's whole path and bytes when it was found; ``as_found`` reads what isn't here.
     # This script composes and checks these bytes. The ordinary composer also reads the
     # file itself, with every other file of the corpus.
     found: tuple[Path, bytes] | None = None
@@ -155,13 +155,13 @@ def refuse_a_link(root: Path, path: Path) -> None:
 
 
 def as_found(root: Path, build: SpecBuild) -> SpecBuild:
-    """``build`` with its file's bytes. A caller may name another file, or give no bytes;
-    then they are read now."""
-    if build.found is not None and build.found[0] == build.spec_path:
+    """``build`` with its file's bytes. A caller may name another file or another root, or
+    give no bytes; then they are read now."""
+    file = Path(os.path.abspath(root)) / build.spec_path
+    if build.found is not None and build.found[0] == file:
         return build
     refuse_a_link(root, build.spec_path)
-    content = (root / build.spec_path).read_bytes()
-    return dataclasses.replace(build, found=(build.spec_path, content))
+    return dataclasses.replace(build, found=(file, file.read_bytes()))
 
 
 def discover_specs(root: Path) -> list[SpecBuild]:
@@ -188,7 +188,7 @@ def discover_specs(root: Path) -> list[SpecBuild]:
                 period=period,
                 outputs=outputs,
                 artifact_name=f"{jurisdiction}-{program_id}",
-                found=(path.relative_to(root), content),
+                found=(Path(os.path.abspath(path)), content),
             )
         )
     names = [b.artifact_name for b in builds]
