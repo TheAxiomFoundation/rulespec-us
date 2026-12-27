@@ -72,9 +72,9 @@ ENTRY = {
     "compat": {"built_by_engine": ENGINE},
 }
 # These are checked if the entry has them. Releases before rulespec-us#4486 have none.
-# Only an assembled program has a composer_ref.
+# Only an assembled program names a composer of its own.
 OPTIONAL = {
-    "composer_ref": str,
+    "composer": {"version": str, "ref": str},
     "rulespec_sha256": str,
     "dated_rule_joins": [{"periods": [{"modules": {"*": str}}]}],
     "joined_modules": {"archive": str, "archive_sha256": str, "modules": {"*": str}},
@@ -136,11 +136,12 @@ def released_provenance(content: bytes, manifest: Mapping, entry: Mapping) -> di
     check_form(released, {"metadata": {"provenance": dict}}, "the released program")
     provenance = released["metadata"]["provenance"]
     stated = {field: as_text(value) for field, value in provenance.items()}
+    shared = ["corpus", "engine_version", *([] if "composer" in entry else ["composer_version"])]
     recorded = {
-        **{field: as_text(manifest[field]) for field in ("corpus", "composer_version", "engine_version")},
+        **{field: as_text(manifest[field]) for field in shared},
         **{field: as_text(entry[field]) for field in ("spec_path", "spec_sha256", "compat")},
     }
-    for field in ("composer_ref", "dated_rule_joins"):
+    for field in ("composer", "dated_rule_joins"):
         if field in entry:
             recorded[field] = as_text(entry[field])
     if different := sorted(f for f in {*stated, *recorded} if stated.get(f) != recorded.get(f)):

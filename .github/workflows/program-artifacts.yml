@@ -28,12 +28,14 @@ on:
       - "tests/test_az_snap_household_contract.py"
       - "tests/test_az_snap_medical_deduction_wiring.py"
       - "tests/test_dated_rule_join.py"
+      - "tests/test_program_last_days.py"
       - "tests/test_rebuild_program.py"
       - "tests/test_snap_fiscal_year_join.py"
       - "tests/test_snap_programs_fiscal_2027.py"
       - "tools/**"
       - "us/**"
       - "us-*/**"
+      - ".axiom/composer/**"
       - ".axiom/dated-rule-series.json"
       - ".axiom/toolchain.toml"
       - ".axiom/workflow-toolchain.toml"
@@ -66,7 +68,6 @@ jobs:
           data = tomllib.loads(path.read_text()).get("workflow_toolchain", {})
           ref_keys = (
               "axiom_compose_ref",
-              "axiom_assembled_compose_ref",
               "axiom_encode_ref",
               "axiom_rules_engine_ref",
               "axiom_artifact_rules_engine_ref",
@@ -78,6 +79,10 @@ jobs:
               if not re.fullmatch(r"[0-9a-f]{40}", value):
                   raise SystemExit(f"{path}: {key} must be a full lowercase commit SHA")
               print(f"{key}={value}")
+          # The build itself refuses an assembled program without this one.
+          value = str(data.get("axiom_assembled_compose_ref", ""))
+          if re.fullmatch(r"[0-9a-f]{40}", value):
+              print(f"axiom_assembled_compose_ref={value}")
           version = data.get("axiom_encode_version", "")
           if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,}", version):
               raise SystemExit(f"{path}: axiom_encode_version must be an exact version")
@@ -93,8 +98,10 @@ jobs:
 
       # Only the programs that `axiom-encode programs assemble` writes are composed
       # with it. It stays outside the workspace, where the other composer looks for
-      # modules.
+      # modules. Without it the build refuses these programs and compiles every other
+      # one; the contracts below need it.
       - name: Fetch the composer of assembled programs
+        continue-on-error: true
         env:
           COMPOSER_REF: ${{ steps.toolchain.outputs.axiom_assembled_compose_ref }}
         run: |
@@ -103,8 +110,6 @@ jobs:
           git init -q "$checkout"
           git -C "$checkout" fetch -q --depth=1 \
             https://github.com/TheAxiomFoundation/axiom-compose.git "$COMPOSER_REF"
-          git -C "$checkout" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$checkout" rev-parse HEAD)" = "$COMPOSER_REF"
           echo "AXIOM_ASSEMBLED_COMPOSE_CHECKOUT=$checkout" >> "$GITHUB_ENV"
 
       - name: Checkout axiom-rules-engine
@@ -146,6 +151,7 @@ jobs:
               tests/test_az_snap_medical_deduction_wiring.py \
               tests/test_az_snap_household_contract.py \
               tests/test_dated_rule_join.py \
+              tests/test_program_last_days.py \
               tests/test_rebuild_program.py \
               tests/test_snap_fiscal_year_join.py \
               tests/test_snap_programs_fiscal_2027.py

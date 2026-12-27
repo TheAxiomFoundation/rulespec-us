@@ -72,12 +72,13 @@ def pin(root: Path, ref: str) -> None:
 
 @pytest.fixture
 def two(tmp_path: Path, stand_in, composer, monkeypatch) -> SimpleNamespace:  # noqa: F811
-    """A corpus with two programs, and a checkout of the composer for assembled ones."""
+    """A corpus with two programs, and a clone of the composer for assembled ones."""
     checkout = tmp_path / "assembled-composer"
     package = checkout / "src/axiom_compose"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (package / "cli.py").write_text(STAND_IN_COMPOSER)
+    (checkout / "pyproject.toml").write_text('[project]\nversion = "2.0"\n')
     commit(checkout)
     ref = builder.git_output(checkout, "rev-parse", "HEAD")
     monkeypatch.setenv(CHECKOUT, str(checkout))
@@ -88,8 +89,12 @@ def two(tmp_path: Path, stand_in, composer, monkeypatch) -> SimpleNamespace:  # 
     )
 
 
-def composed(release: Path, program: str) -> dict:
-    return yaml.safe_load((release / f"{program}.rulespec.yaml").read_text())
+def composed(release: Path, program: str) -> bytes:
+    return (release / f"{program}.rulespec.yaml").read_bytes()
+
+
+def provenance(release: Path, program: str) -> dict:
+    return json.loads((release / f"{program}.compiled.json").read_text())["metadata"]["provenance"]
 
 
 # us/small lists two years, so its modules come from the joined copy.
@@ -100,17 +105,52 @@ def test_only_the_assembled_program_gets_its_own_composer(
     assemble(two.root, f"us/{assembled}")
     dist = tmp_path / "dist"
     assert run_build(two.root, dist, two.engine) == 0
-    assert composed(dist, f"us-{assembled}")["composed_from"] == "rulespec-us"
+    assert b"composed_from: rulespec-us" in composed(dist, f"us-{assembled}")
     assert composed(dist, f"us-{other}") == composed(two.before, f"us-{other}")
 
-    entry = entry_of(dist, f"us-{assembled}")
-    text = json.loads((dist / entry["artifact"]).read_text())
-    assert entry["composer_ref"] == text["metadata"]["provenance"]["composer_ref"] == two.ref
-    text = json.loads((dist / f"us-{other}.compiled.json").read_text())
-    assert "composer_ref" not in entry_of(dist, f"us-{other}")
-    assert "composer_ref" not in text["metadata"]["provenance"]
+    # Both name the composer that ran, with its own version, and no other one.
+    own, common = provenance(dist, f"us-{assembled}"), provenance(dist, f"us-{other}")
+    assert own["composer"] == entry_of(dist, f"us-{assembled}")["composer"]
+    assert own["composer"] == {"version": "2.0", "ref": two.ref}
+    assert "composer_version" not in own
+    assert common.keys() == provenance(two.before, f"us-{other}").keys()
+    assert "composer" not in {*common, *entry_of(dist, f"us-{other}")}
 
     assert (dist / "us-small.joined.tar").read_bytes() == (two.before / "us-small.joined.tar").read_bytes()
+
+
+@pytest.mark.parametrize("named", ["", "src"])
+def test_the_composer_comes_out_of_the_commit(
+    two, tmp_path: Path, monkeypatch, named: str
+) -> None:
+    # What stands in the folder doesn't count, tracked or not.
+    (two.checkout / "src/axiom_compose/cli.py").write_text("raise SystemExit('changed')\n")
+    (two.checkout / "src/yaml.py").write_text("raise SystemExit('new')\n")
+    monkeypatch.setenv(CHECKOUT, str(two.checkout / named))
+    assemble(two.root, "us/single")
+    dist = tmp_path / "dist"
+    assert run_build(two.root, dist, two.engine) == 0
+    assert b"composed_from: rulespec-us" in composed(dist, "us-single")
+    assert provenance(dist, "us-single")["composer"]["ref"] == two.ref
+
+
+def test_the_composer_is_decided_once(two, tmp_path: Path, monkeypatch) -> None:
+    assemble(two.root, "us/small")
+    assemble(two.root, "us/single")
+
+    def compile_and_change(*rest, run=builder.engine_compile):
+        (two.checkout / "pyproject.toml").write_text('[project]\nversion = "3.0"\n')
+        commit(two.checkout)
+        pin(two.root, builder.git_output(two.checkout, "rev-parse", "HEAD"))
+        monkeypatch.setattr(builder, "engine_compile", run)
+        return run(*rest)
+
+    monkeypatch.setattr(builder, "engine_compile", compile_and_change)
+    dist = tmp_path / "dist"
+    assert run_build(two.root, dist, two.engine) == 0
+    for program in ("us-small", "us-single"):
+        named = {"version": "2.0", "ref": two.ref}
+        assert provenance(dist, program)["composer"] == entry_of(dist, program)["composer"] == named
 
 
 def test_the_joined_program_is_composed_from_the_joined_modules(
@@ -134,10 +174,8 @@ def test_a_released_assembled_program_is_rebuilt(two, tmp_path: Path) -> None:
     assert run_build(two.root, dist, two.engine) == 0
     ran = rebuild(two.root, dist, "us-small", two.engine)
     assert ran.returncode == 0, ran.stderr
-    edit_manifest(dist, lambda _, entry: entry.update(composer_ref="0" * 40))
-    assert_refused(
-        rebuild(two.root, dist, "us-small", two.engine), "provenance in ['composer_ref']"
-    )
+    edit_manifest(dist, lambda _, entry: entry["composer"].update(version="3.0"))
+    assert_refused(rebuild(two.root, dist, "us-small", two.engine), "provenance in ['composer']")
 
 
 def test_without_an_assembled_program_nobody_needs_the_second_composer(
@@ -148,8 +186,15 @@ def test_without_an_assembled_program_nobody_needs_the_second_composer(
     dist = tmp_path / "dist"
     assert run_build(two.root, dist, two.engine) == 0
     for program in ("us-small", "us-single"):
-        name = f"{program}.rulespec.yaml"
-        assert (dist / name).read_bytes() == (two.before / name).read_bytes()
+        assert composed(dist, program) == composed(two.before, program)
+
+
+def test_an_assembled_file_is_known_by_any_path(two) -> None:
+    assemble(two.root, "us/single")
+    file = Path("programs/us/single/fy-2026.yaml")
+    (two.root / file).write_text("\ufeff" + (two.root / file).read_text(), encoding="utf-8")
+    for path in (file, two.root / file, Path("programs/us/small/../single/fy-2026.yaml")):
+        assert builder.is_assembled(two.root, path)
 
 
 def _no_checkout(two, patch) -> None:
@@ -160,8 +205,10 @@ def _another_commit(two, patch) -> None:
     pin(two.root, "0" * 40)
 
 
-def _a_changed_checkout(two, patch) -> None:
-    (two.checkout / "src/axiom_compose/more.py").write_text("")
+def _a_commit_without_the_composer(two, patch) -> None:
+    (two.checkout / "src/axiom_compose").rename(two.checkout / "src/another")
+    commit(two.checkout)
+    pin(two.root, builder.git_output(two.checkout, "rev-parse", "HEAD"))
 
 
 def _no_pin(two, patch) -> None:
@@ -172,13 +219,33 @@ def _a_short_pin(two, patch) -> None:
     pin(two.root, two.ref[:12])
 
 
-def _no_first_line(two, patch) -> None:
+def _not_the_first_line(two, patch) -> None:
     file = two.root / "programs/us/single/fy-2026.yaml"
     file.write_text("# A line before it.\n" + file.read_text())
 
 
+def _no_line(two, patch) -> None:
+    file = two.root / "programs/us/single/fy-2026.yaml"
+    file.write_text(file.read_text().partition("\n")[2])
+
+
 def _no_request(two, patch) -> None:
     (two.root / ".axiom/composer/us/single/fy-2026.slot-map.yaml").unlink()
+
+
+def _no_request_and_a_byte_order_mark(two, patch) -> None:
+    _no_request(two, patch)
+    file = two.root / "programs/us/single/fy-2026.yaml"
+    file.write_text("\ufeff" + file.read_text(), encoding="utf-8")
+
+
+def _the_request_of_another_program(two, patch) -> None:
+    request = two.root / ".axiom/composer/us/single/fy-2026.slot-map.yaml"
+    request.unlink()
+    other = two.root / ".axiom/composer/us/other/fy-2026.slot-map.yaml"
+    other.parent.mkdir()
+    other.write_text("asks: for another program\n")
+    request.symlink_to(other)
 
 
 def _a_module_is_missing(two, patch) -> None:
@@ -189,13 +256,16 @@ def _a_module_is_missing(two, patch) -> None:
 @pytest.mark.parametrize(
     ("change", "said"),
     [
-        (_no_checkout, f"needs {CHECKOUT}, a checkout of axiom-compose at"),
-        (_another_commit, "isn't a clean checkout at " + "0" * 40),
-        (_a_changed_checkout, "isn't a clean checkout at"),
+        (_no_checkout, f"needs {CHECKOUT}, a clone of axiom-compose with"),
+        (_another_commit, "has no axiom-compose at " + "0" * 40),
+        (_a_commit_without_the_composer, "axiom_compose"),
         (_no_pin, f"needs a full commit in {PIN}"),
         (_a_short_pin, f"needs a full commit in {PIN}"),
-        (_no_first_line, "asks for this program, and the file isn't an assembled one"),
-        (_no_request, "says that it is assembled, and fy-2026.slot-map.yaml isn't in"),
+        (_not_the_first_line, "the file is assembled isn't its first one"),
+        (_no_line, "asks for this program, and the file isn't an assembled one"),
+        (_no_request, "says that it is assembled, and its request isn't in"),
+        (_no_request_and_a_byte_order_mark, "says that it is assembled, and its request isn't in"),
+        (_the_request_of_another_program, "isn't a file of its own"),
         (_a_module_is_missing, "no module for ['us:statutes/2']"),
     ],
 )
@@ -215,11 +285,15 @@ def test_an_assembled_program_is_never_built_another_way(
 def test_the_workflow_gives_the_build_the_pinned_composer() -> None:
     table = tomllib.loads((ROOT / ".axiom/workflow-toolchain.toml").read_text())["workflow_toolchain"]
     assert re.fullmatch(r"[0-9a-f]{40}", table[PIN])
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert ".axiom/composer/**" in workflow[True]["pull_request"]["paths"]  # YAML 1.1 reads "on" so.
+    steps = workflow["jobs"]["build"]["steps"]
     names = [step.get("name") for step in steps]
     fetch = steps[names.index("Fetch the composer of assembled programs")]
     assert fetch["env"] == {"COMPOSER_REF": f"${{{{ steps.toolchain.outputs.{PIN} }}}}"}
     assert f'echo "{CHECKOUT}=$checkout" >> "$GITHUB_ENV"' in fetch["run"]
+    # Every other program is compiled without it; the contracts need it.
+    assert fetch["continue-on-error"] is True
     assert names.index(fetch["name"]) < names.index("Compile all program specs")
 
 
@@ -232,8 +306,8 @@ def test_the_real_composer_keeps_the_last_day(tmp_path: Path, engine: str) -> No
     file = root / "programs/us/single/fy-2026.yaml"
     spec = yaml.safe_load(file.read_text())
     ends = {
-        "pattern": "sum_terms", "name": "answer", "entity": "Household", "period": "Month",
-        "unit": "USD", "source": "a test", "terms": ["benefit"],
+        "pattern": "derived_formula", "name": "answer", "entity": "Household", "dtype": "Money",
+        "period": "Month", "unit": "USD", "source": "a test", "formula": "benefit",
         "effective_from": "2025-10-01", "effective_to": "2026-09-30",
     }
     file.write_text(yaml.safe_dump({**spec, "transformations": [ends]}, sort_keys=False))
