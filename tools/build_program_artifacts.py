@@ -116,6 +116,8 @@ class SpecBuild:
     period: str
     outputs: list[str]
     artifact_name: str
+    # The file's bytes, read once. The build looks at these only, never at the file again.
+    content: bytes
 
 
 class _SpecLoader(yaml.SafeLoader):
@@ -134,10 +136,11 @@ class _SpecLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def read_spec(path: Path):
-    """The content of a program file."""
-    with path.open("rb") as file:
-        return yaml.load(file, Loader=_SpecLoader)
+def read_spec(path: Path, content: bytes | None = None):
+    """What a program file says, or what ``content`` says, its bytes from before."""
+    file = io.BytesIO(path.read_bytes() if content is None else content)
+    file.name = str(path)  # YAML names it in its errors.
+    return yaml.load(file, Loader=_SpecLoader)
 
 
 def discover_specs(root: Path) -> list[SpecBuild]:
@@ -145,7 +148,8 @@ def discover_specs(root: Path) -> list[SpecBuild]:
     for path in sorted((root / "programs").rglob("*.yaml")):
         if path.name.endswith(".test.yaml"):
             continue
-        spec = read_spec(path)
+        content = path.read_bytes()
+        spec = read_spec(path, content)
         if not isinstance(spec, dict) or "program" not in spec:
             continue
         program_field = str(spec["program"])
@@ -162,6 +166,7 @@ def discover_specs(root: Path) -> list[SpecBuild]:
                 period=period,
                 outputs=outputs,
                 artifact_name=f"{jurisdiction}-{program_id}",
+                content=content,
             )
         )
     names = [b.artifact_name for b in builds]
@@ -380,14 +385,14 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def committed_sha256(root: Path, file: Path) -> str:
+def committed_sha256(root: Path, file: Path, content: bytes | None = None) -> str:
     """The sha256 of a file of ``root``, with the line ends that the commit has.
 
     Git can give the checkout other line ends (``core.autocrlf``) and still call
     it clean. A file with any other change, or that the commit lacks, is hashed
     as it is, because that is what the build reads.
     """
-    content = file.read_bytes()
+    content = file.read_bytes() if content is None else content
     name = file.relative_to(root).as_posix()
     committed = git_blob(root, "HEAD", f"./{name}")
     if committed == content.replace(b"\r\n", b"\n"):
@@ -403,16 +408,24 @@ def compose_spec(root: Path, build: SpecBuild, out_path: Path, corpus_state) -> 
     out_path.write_bytes(program.source)
 
 
-def is_assembled(root: Path, spec_path: Path) -> bool:
+def is_assembled(root: Path, build: SpecBuild) -> bool:
     """Whether `axiom-encode programs assemble` wrote a program file.
 
     Its first line says so, and its request stands at the program's own place. A
     file with only one of the two is refused: it can't say which composer it needs.
-    So is one that a link leads to, because two programs could share a request then.
+    So is every program file with a ``..`` or a link in its path, and a request that a
+    link leads to: two programs could share a request then.
     """
     base = Path(os.path.abspath(root))
-    file = Path(os.path.abspath(base / spec_path))
-    text = file.read_text(encoding="utf-8-sig")  # A byte order mark isn't the first line's.
+    file = base / build.spec_path
+
+    def refuse_a_link(path: Path) -> None:
+        links = (part.is_symlink() for part in {path, *path.parents} - {base, *base.parents})
+        if ".." in path.parts or not path.is_file() or any(links):
+            raise RuntimeError(f"{path.name} isn't a file of its own: its path has a link or a .. in it")
+
+    refuse_a_link(file)
+    text = build.content.decode("utf-8-sig")  # A byte order mark isn't the first line's.
     said = text.startswith(ASSEMBLED)
     if not said and ASSEMBLED in text:
         raise RuntimeError("the line that says that the file is assembled isn't its first one")
@@ -426,14 +439,15 @@ def is_assembled(root: Path, spec_path: Path) -> bool:
         return False
     if not said:
         raise RuntimeError(f"{request.name} asks for this program, and the file isn't an assembled one")
-    for path in (file, request):
-        if not path.is_file() or path.resolve() != base.resolve() / path.relative_to(base):
-            raise RuntimeError(f"{path.relative_to(base)} isn't a file of its own, but a link or a folder")
+    refuse_a_link(request)
     return True
 
 
-def assembled_composer(root: Path, folder: Path) -> Composer:
-    """The pinned composer for assembled programs, with its files in ``folder``.
+def assembled_composer(root: Path, workdir: Path) -> Composer:
+    """The pinned composer for assembled programs, with its files in a new folder.
+
+    Each try gets a folder of its own, and ``workdir`` is a temporary folder. So no other
+    composer and no failed try can leave a file for this one.
 
     They come out of the pinned commit. So nothing else that stands in the clone, now
     or later, runs under the name of that commit.
@@ -452,11 +466,14 @@ def assembled_composer(root: Path, folder: Path) -> Composer:
     clone = Path(named).resolve()
     if (project := git_blob(clone, pin, "pyproject.toml")) is None:
         raise RuntimeError(f"{ASSEMBLED_COMPOSER_CHECKOUT} has no axiom-compose at {pin}")
+    if (kind := git_output(clone, "cat-file", "-t", pin)) != "commit":
+        raise RuntimeError(f"{ASSEMBLED_COMPOSER_PIN} names a {kind} and not a commit")
+    version = str(tomllib.loads(project.decode())["project"]["version"])
+    folder = Path(tempfile.mkdtemp(prefix="assembled-composer-", dir=workdir))
     for name in git_output(clone, "ls-tree", "-r", "-z", "--name-only", "--full-tree", pin, "src").split("\0"):
         if name:
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(git_blob(clone, pin, name))
-    version = str(tomllib.loads(project.decode())["project"]["version"])
     return Composer(version, pin, (folder / "src").resolve())
 
 
@@ -591,9 +608,16 @@ def build_program(
     builds many programs, and so is ``composer``, the one that the program gets.
     """
     if composer is None:
-        composer = Composer(composer_version())
-        if is_assembled(root, build.spec_path):
-            composer = assembled_composer(root, module_path.parent / "assembled-composer")
+        with tempfile.TemporaryDirectory() as workdir:
+            own = is_assembled(root, build)
+            composer = assembled_composer(root, Path(workdir)) if own else Composer(composer_version())
+            return build_program(
+                root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules, composer
+            )
+    spec = module_path.with_suffix(".program") / build.spec_path.name
+    spec.parent.mkdir(exist_ok=True)
+    spec.write_bytes(build.content)
+    build = dataclasses.replace(build, spec_path=spec)  # What reads the file from here on reads these bytes.
     join = None
     if series:
         from axiom_compose import load_spec, with_corpus_index
@@ -857,11 +881,11 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
 
     # Decided once, before anything is built: what composes a program is what its
     # provenance and its manifest entry name, also if the pin changes meanwhile.
-    assembled = functools.cache(lambda: assembled_composer(root, workdir / "assembled-composer"))
+    assembled = functools.cache(lambda: assembled_composer(root, workdir))
     composers: dict[Path, Composer | Exception] = {}
     for build in builds:
         try:
-            composers[build.spec_path] = assembled() if is_assembled(root, build.spec_path) else installed
+            composers[build.spec_path] = assembled() if is_assembled(root, build) else installed
         except Exception as error:
             composers[build.spec_path] = error
 
@@ -916,7 +940,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
         provenance = {
             "corpus": corpus,
             "spec_path": spec_rel,
-            "spec_sha256": committed_sha256(root, root / build.spec_path),
+            "spec_sha256": committed_sha256(root, root / build.spec_path, build.content),
             **(own_composer or {"composer_version": composer.version}),
             "engine_version": engine_version,
             "compat": compat,

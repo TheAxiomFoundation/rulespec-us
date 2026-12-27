@@ -34,12 +34,14 @@ A program file that `axiom-encode programs assemble` wrote is composed by the
 axiom-compose commit in `axiom_assembled_compose_ref`; every other program by the one
 in `axiom_compose_ref`. The build tells them apart by the file's first line and by its
 request, `.axiom/composer/<path>.slot-map.yaml`, and refuses a file that has only one of
-the two. For an assembled program, set `AXIOM_ASSEMBLED_COMPOSE_CHECKOUT` to a clone of
-axiom-compose that has this commit; the build takes the composer's files from the commit
-itself. The program's manifest entry and its provenance name the version and the commit in
+the two, or that has a link or a `..` in its path. For an assembled program, set
+`AXIOM_ASSEMBLED_COMPOSE_CHECKOUT` to a clone of axiom-compose that has this commit; the
+build takes the composer's files from the commit itself. The clone has to lie outside this
+checkout, because the ordinary composer reads every YAML file in it. The program's manifest entry and its provenance name the version and the commit in
 `composer`. The manifest's `composer_version` is for every other program.
 
-Run locally:
+Run locally. The ordinary composer is then the axiom-compose that is installed; only the
+workflow installs the pinned one. So install the commit in `axiom_compose_ref` first:
 
 ```bash
 export AXIOM_RULES_ENGINE_BIN=~/axiom-rules/target/release/axiom-rules-engine

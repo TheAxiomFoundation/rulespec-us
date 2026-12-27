@@ -7,6 +7,7 @@ unless ``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (the program-artifacts workflow).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -140,6 +141,9 @@ def test_the_composer_is_decided_once(two, tmp_path: Path, monkeypatch) -> None:
 
     def compile_and_change(*rest, run=builder.engine_compile):
         (two.checkout / "pyproject.toml").write_text('[project]\nversion = "3.0"\n')
+        another = STAND_IN_COMPOSER.replace("Path(root).name", "'another composer'")
+        assert another != STAND_IN_COMPOSER
+        (two.checkout / "src/axiom_compose/cli.py").write_text(another)
         commit(two.checkout)
         pin(two.root, builder.git_output(two.checkout, "rev-parse", "HEAD"))
         monkeypatch.setattr(builder, "engine_compile", run)
@@ -151,6 +155,40 @@ def test_the_composer_is_decided_once(two, tmp_path: Path, monkeypatch) -> None:
     for program in ("us-small", "us-single"):
         named = {"version": "2.0", "ref": two.ref}
         assert provenance(dist, program)["composer"] == entry_of(dist, program)["composer"] == named
+        assert b"composed_from: rulespec-us" in composed(dist, program)
+
+
+def test_a_program_file_is_read_once(two, tmp_path: Path, monkeypatch) -> None:
+    # While the first program is compiled, somebody assembles the second one anew.
+    def compile_and_change(*rest, run=builder.engine_compile):
+        assemble(two.root, "us/small")
+        monkeypatch.setattr(builder, "engine_compile", run)
+        return run(*rest)
+
+    monkeypatch.setattr(builder, "engine_compile", compile_and_change)
+    dist = tmp_path / "dist"
+    assert run_build(two.root, dist, two.engine) == 0
+    assert builder.is_assembled(two.root, found(two.root, "small"))
+    assert composed(dist, "us-small") == composed(two.before, "us-small")
+    now, before = entry_of(dist, "us-small"), entry_of(two.before, "us-small")
+    # The program names the commit of its corpus, and this is another corpus.
+    assert {**now, "artifact_sha256": ""} == {**before, "artifact_sha256": ""}
+
+
+def test_a_pin_never_gets_the_files_of_an_earlier_one(two, tmp_path: Path) -> None:
+    assemble(two.root, "us/single")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def build() -> bytes:
+        files = out / "us-single.rulespec.yaml", out / "us-single.compiled.json"
+        builder.build_program(two.root, found(two.root, "single"), *files, None, two.engine)
+        return files[0].read_bytes()
+
+    assert b"composed_from: rulespec-us" in build()
+    _a_commit_without_the_composer(two, None)
+    with pytest.raises(RuntimeError, match="axiom_compose"):
+        build()
 
 
 def test_the_joined_program_is_composed_from_the_joined_modules(
@@ -174,8 +212,9 @@ def test_a_released_assembled_program_is_rebuilt(two, tmp_path: Path) -> None:
     assert run_build(two.root, dist, two.engine) == 0
     ran = rebuild(two.root, dist, "us-small", two.engine)
     assert ran.returncode == 0, ran.stderr
-    edit_manifest(dist, lambda _, entry: entry["composer"].update(version="3.0"))
-    assert_refused(rebuild(two.root, dist, "us-small", two.engine), "provenance in ['composer']")
+    for change in ({"version": "3.0"}, {"version": "2.0", "ref": "0" * 40}):
+        edit_manifest(dist, lambda _, entry, change=change: entry["composer"].update(change))
+        assert_refused(rebuild(two.root, dist, "us-small", two.engine), "provenance in ['composer']")
 
 
 def test_without_an_assembled_program_nobody_needs_the_second_composer(
@@ -189,12 +228,32 @@ def test_without_an_assembled_program_nobody_needs_the_second_composer(
         assert composed(dist, program) == composed(two.before, program)
 
 
-def test_an_assembled_file_is_known_by_any_path(two) -> None:
+def found(root: Path, program: str) -> builder.SpecBuild:
+    [build] = [build for build in builder.discover_specs(root) if build.program_id == program]
+    return build
+
+
+def test_an_assembled_file_is_known_with_a_byte_order_mark_and_a_whole_path(two) -> None:
     assemble(two.root, "us/single")
-    file = Path("programs/us/single/fy-2026.yaml")
-    (two.root / file).write_text("\ufeff" + (two.root / file).read_text(), encoding="utf-8")
-    for path in (file, two.root / file, Path("programs/us/small/../single/fy-2026.yaml")):
-        assert builder.is_assembled(two.root, path)
+    file = two.root / "programs/us/single/fy-2026.yaml"
+    file.write_text("\ufeff" + file.read_text(), encoding="utf-8")
+    build = found(two.root, "single")
+    for path in (build.spec_path, file):
+        assert builder.is_assembled(two.root, dataclasses.replace(build, spec_path=path))
+
+
+@pytest.mark.parametrize("assembled", [True, False])
+@pytest.mark.parametrize(
+    "path", ["us/small/../single/fy-2026.yaml", "us/jump/../single/fy-2026.yaml", "us/jump/fy-2026.yaml"]
+)
+def test_no_program_file_is_built_through_a_link(two, tmp_path: Path, path: str, assembled: bool) -> None:
+    if assembled:
+        assemble(two.root, "us/single")
+    (two.root / "programs/us/jump").symlink_to(two.root / "programs/us/single")
+    build = dataclasses.replace(found(two.root, "single"), spec_path=Path("programs", path))
+    with pytest.raises(RuntimeError, match="isn't a file of its own"):
+        builder.build_program(two.root, build, tmp_path / "a.yaml", tmp_path / "a.json", None, two.engine)
+    assert not list(tmp_path.glob("a.*"))
 
 
 def _no_checkout(two, patch) -> None:
@@ -209,6 +268,10 @@ def _a_commit_without_the_composer(two, patch) -> None:
     (two.checkout / "src/axiom_compose").rename(two.checkout / "src/another")
     commit(two.checkout)
     pin(two.root, builder.git_output(two.checkout, "rev-parse", "HEAD"))
+
+
+def _a_folder_of_a_commit(two, patch) -> None:
+    pin(two.root, builder.git_output(two.checkout, "rev-parse", "HEAD^{tree}"))
 
 
 def _no_pin(two, patch) -> None:
@@ -259,6 +322,7 @@ def _a_module_is_missing(two, patch) -> None:
         (_no_checkout, f"needs {CHECKOUT}, a clone of axiom-compose with"),
         (_another_commit, "has no axiom-compose at " + "0" * 40),
         (_a_commit_without_the_composer, "axiom_compose"),
+        (_a_folder_of_a_commit, f"{PIN} names a tree and not a commit"),
         (_no_pin, f"needs a full commit in {PIN}"),
         (_a_short_pin, f"needs a full commit in {PIN}"),
         (_not_the_first_line, "the file is assembled isn't its first one"),

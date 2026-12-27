@@ -166,7 +166,8 @@ def program(tmp_path_factory: pytest.TempPathFactory, engine: str) -> Callable[.
                 assert listed == (len(newer) if state in CURRENT else 0)
                 spec["scope"]["federal"] = federal if first_year_only else federal + sorted(newer)
                 (out / "spec.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
-                item = dataclasses.replace(item, spec_path=out / "spec.yaml")
+                content = (out / "spec.yaml").read_bytes()
+                item = dataclasses.replace(item, spec_path=out / "spec.yaml", content=content)
             built[key] = out / "program.compiled.json"
             builder.build_program(
                 ROOT, item, out / "program.rulespec.yaml", built[key], corpus, engine, series, modules,

@@ -64,6 +64,7 @@ def build(corpus: Path, spec: dict, out: Path, engine: str, series, state=None) 
         period=str(spec["period"]),
         outputs=list(spec["outputs"]),
         artifact_name="program",
+        content=path.read_bytes(),
     )
     artifact = out / "program.compiled.json"
     builder.build_program(
