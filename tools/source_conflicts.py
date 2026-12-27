@@ -91,11 +91,13 @@ CURRENCY_RE = re.compile(r"[A-Z]{3}")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # A canonical corpus citation path: jurisdiction, document class, then one or
 # more segments (us/statute/42/403/a/5, uk-babergh/manual/<doc>/page-87).
-# Single spaces may separate the words of a segment, and each word begins as a
-# segment does (.../7 AAC 45.525).
+# A single space may stand between two letters or digits (.../7 AAC 45.525). A
+# path with a space also keeps axiom-encode's limits, which the lookahead
+# holds: no underscore, 4,096 characters, 512 in a segment, 64 segments.
 # `verify` additionally runs axiom-encode's own canonical-path check.
 CORPUS_PATH_RE = re.compile(
-    r"[a-z]{2}(-[a-z0-9]+)*/[a-z][a-z-]*(/[A-Za-z0-9][A-Za-z0-9._-]*( [A-Za-z0-9][A-Za-z0-9._-]*)*)+"
+    r"(?!(?=.* )(?:.{4097}|.*_|.*[^/]{513}|(?:[^/]*/){64}))"
+    r"[a-z]{2}(-[a-z0-9]+)*/[a-z][a-z-]*(/[A-Za-z0-9](?:[A-Za-z0-9._-]|(?<=[A-Za-z0-9]) (?=[A-Za-z0-9]))*)+"
 )
 TEST_NAME_RE = re.compile(r"(?P<scope>[A-Za-z_][A-Za-z0-9_]*::)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 INLINE_TAG_RE = re.compile(

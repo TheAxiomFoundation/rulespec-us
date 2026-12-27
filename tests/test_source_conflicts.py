@@ -316,6 +316,13 @@ def test_blank_strings_rejected(tmp_path):
         "us/statute/42/7 ..",
         "us/statute/42/7 .a",
         "us/statute/42/7 -a",
+        "us/statute/42/7. a",
+        "us/statute/42/7- a",
+        "us/statute/42/7 a_b",
+        "us/statute/4_2/7 a",
+        "us/statute/42/7 " + "a" * 511,
+        "us/statute" + "/a" * 62 + "/7 a",
+        "us/statute" + ("/" + "a" * 511) * 8 + "/7 a",
         "us/statute/42/403\ta",
         "us/statute/42/403\n",
         "us /statute/42/403",
@@ -328,9 +335,20 @@ def test_corpus_citation_path_canonical(tmp_path, path):
     assert any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), bad))
 
 
-def test_corpus_citation_path_with_spaces_in_a_segment(tmp_path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "us-ak/regulation/aac/title-7/chapter-45/7 AAC 45.525",
+        "us/statute/42/7 " + "a" * 510,
+        "us/statute" + "/a" * 61 + "/7 a",
+        # Without a space nothing changes, also where axiom-encode is stricter.
+        "us/statute/4_2/a.",
+        "us/statute/42/" + "a" * 513,
+    ],
+)
+def test_corpus_citation_path_is_accepted(tmp_path, path):
     good = entry()
-    good["texts"][0]["corpus_citation_path"] = "us-ak/regulation/aac/title-7/chapter-45/7 AAC 45.525"
+    good["texts"][0]["corpus_citation_path"] = path
     assert not any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), good))
 
 
