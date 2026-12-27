@@ -116,7 +116,8 @@ class SpecBuild:
     period: str
     outputs: list[str]
     artifact_name: str
-    # The file's bytes, read once. The build looks at these only, never at the file again.
+    # The file's bytes when it was found. This script composes and checks these. The
+    # ordinary composer also reads the file itself, with every other file of the corpus.
     content: bytes
 
 
@@ -143,11 +144,21 @@ def read_spec(path: Path, content: bytes | None = None):
     return yaml.load(file, Loader=_SpecLoader)
 
 
+def refuse_a_link(root: Path, path: Path) -> None:
+    """A ``RuntimeError`` if a link or a ``..`` leads to a file of ``root``."""
+    base = Path(os.path.abspath(root))
+    file = base / path
+    links = (part.is_symlink() for part in {file, *file.parents} - {base, *base.parents})
+    if ".." in file.parts or not file.is_file() or any(links):
+        raise RuntimeError(f"{file.name} isn't a file of its own: its path has a link or a .. in it")
+
+
 def discover_specs(root: Path) -> list[SpecBuild]:
     builds: list[SpecBuild] = []
     for path in sorted((root / "programs").rglob("*.yaml")):
         if path.name.endswith(".test.yaml"):
             continue
+        refuse_a_link(root, path.relative_to(root))
         content = path.read_bytes()
         spec = read_spec(path, content)
         if not isinstance(spec, dict) or "program" not in spec:
@@ -418,13 +429,7 @@ def is_assembled(root: Path, build: SpecBuild) -> bool:
     """
     base = Path(os.path.abspath(root))
     file = base / build.spec_path
-
-    def refuse_a_link(path: Path) -> None:
-        links = (part.is_symlink() for part in {path, *path.parents} - {base, *base.parents})
-        if ".." in path.parts or not path.is_file() or any(links):
-            raise RuntimeError(f"{path.name} isn't a file of its own: its path has a link or a .. in it")
-
-    refuse_a_link(file)
+    refuse_a_link(root, file)
     text = build.content.decode("utf-8-sig")  # A byte order mark isn't the first line's.
     said = text.startswith(ASSEMBLED)
     if not said and ASSEMBLED in text:
@@ -439,7 +444,7 @@ def is_assembled(root: Path, build: SpecBuild) -> bool:
         return False
     if not said:
         raise RuntimeError(f"{request.name} asks for this program, and the file isn't an assembled one")
-    refuse_a_link(request)
+    refuse_a_link(root, request)
     return True
 
 
@@ -596,7 +601,6 @@ def build_program(
     engine_bin: str,
     series: tuple = (),
     modules: dict[str, tuple[str, dict]] | None = None,
-    composer: Composer | None = None,
 ) -> tuple[str, list[dict]]:
     """Compose and compile one spec; returns the engine version and the joins.
 
@@ -605,19 +609,33 @@ def build_program(
     copy of the corpus in which the same-named rules of those periods are one
     dated rule (tools/dated_rule_join.py). Otherwise both read ``root``.
     ``modules`` is ``corpus_modules(root, corpus_state)``, for a caller that
-    builds many programs, and so is ``composer``, the one that the program gets.
+    builds many programs. The program file itself says which composer it gets.
     """
-    if composer is None:
-        with tempfile.TemporaryDirectory() as workdir:
-            own = is_assembled(root, build)
-            composer = assembled_composer(root, Path(workdir)) if own else Composer(composer_version())
-            return build_program(
-                root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules, composer
-            )
-    spec = module_path.with_suffix(".program") / build.spec_path.name
-    spec.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as workdir:
+        own = is_assembled(root, build)
+        composer = assembled_composer(root, Path(workdir)) if own else Composer(composer_version())
+        return _build_with(
+            composer, Path(workdir),
+            root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules,
+        )
+
+
+def _build_with(
+    composer: Composer,
+    workdir: Path,
+    root: Path,
+    build: SpecBuild,
+    module_path: Path,
+    artifact_path: Path,
+    corpus_state,
+    engine_bin: str,
+    series: tuple,
+    modules: dict[str, tuple[str, dict]] | None,
+) -> tuple[str, list[dict]]:
+    """``build_program`` with the composer that ``is_assembled`` asks for, chosen before."""
+    spec = Path(tempfile.mkdtemp(prefix="program-", dir=workdir)).resolve() / build.spec_path.name
     spec.write_bytes(build.content)
-    build = dataclasses.replace(build, spec_path=spec)  # What reads the file from here on reads these bytes.
+    build = dataclasses.replace(build, spec_path=spec)  # What this script reads from here on.
     join = None
     if series:
         from axiom_compose import load_spec, with_corpus_index
@@ -880,8 +898,15 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
     modules = corpus_modules(root, corpus_state) if builds and series else {}
 
     # Decided once, before anything is built: what composes a program is what its
-    # provenance and its manifest entry name, also if the pin changes meanwhile.
-    assembled = functools.cache(lambda: assembled_composer(root, workdir))
+    # provenance and its manifest entry name, also if the pin changes meanwhile. If it
+    # can't be had, every assembled program gets the same answer.
+    @functools.cache
+    def assembled() -> Composer | Exception:
+        try:
+            return assembled_composer(root, workdir)
+        except Exception as error:
+            return error
+
     composers: dict[Path, Composer | Exception] = {}
     for build in builds:
         try:
@@ -900,8 +925,9 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
             if isinstance(composer, Exception):
                 raise composer
             print(f"BUILD {spec_rel}", flush=True)
-            engine_version, dated_joins = build_program(
-                root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules, composer
+            engine_version, dated_joins = _build_with(
+                composer, workdir,
+                root, build, module_path, artifact_path, corpus_state, engine_bin, series, modules,
             )
             if dated_joins:
                 joined["dated_rule_joins"] = dated_joins

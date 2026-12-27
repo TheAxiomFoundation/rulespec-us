@@ -8,6 +8,8 @@ unless ``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (the program-artifacts workflow).
 from __future__ import annotations
 
 import dataclasses
+import importlib
+import inspect
 import json
 import os
 import re
@@ -158,9 +160,15 @@ def test_the_composer_is_decided_once(two, tmp_path: Path, monkeypatch) -> None:
         assert b"composed_from: rulespec-us" in composed(dist, program)
 
 
-def test_a_program_file_is_read_once(two, tmp_path: Path, monkeypatch) -> None:
-    # While the first program is compiled, somebody assembles the second one anew.
+def test_a_program_is_built_from_the_file_that_was_found(two, tmp_path: Path, monkeypatch) -> None:
+    # While the first program is compiled, somebody assembles the second one anew, from
+    # one module less.
+    file = two.root / "programs/us/small/fy-2026.yaml"
+
     def compile_and_change(*rest, run=builder.engine_compile):
+        spec = yaml.safe_load(file.read_text())
+        spec["scope"]["federal"].pop()
+        file.write_text(yaml.safe_dump(spec, sort_keys=False))
         assemble(two.root, "us/small")
         monkeypatch.setattr(builder, "engine_compile", run)
         return run(*rest)
@@ -173,6 +181,59 @@ def test_a_program_file_is_read_once(two, tmp_path: Path, monkeypatch) -> None:
     now, before = entry_of(dist, "us-small"), entry_of(two.before, "us-small")
     # The program names the commit of its corpus, and this is another corpus.
     assert {**now, "artifact_sha256": ""} == {**before, "artifact_sha256": ""}
+
+
+@pytest.mark.parametrize("assembled", [True, False])
+def test_a_relative_output_path_reads_no_other_program(
+    two, tmp_path: Path, monkeypatch, assembled: bool
+) -> None:
+    if assembled:
+        assemble(two.root, "us/single")
+    # What an earlier build could have left below the checkout.
+    for folder in ("out/us-single.program", "out/us-single.rulespec.program"):
+        (two.root / folder).mkdir(parents=True)
+        (two.root / folder / "fy-2026.yaml").write_text("program: us/other\nscope: {federal: []}\n")
+    (tmp_path / "out").mkdir()
+    monkeypatch.chdir(tmp_path)
+    files = Path("out/us-single.rulespec.yaml"), Path("out/us-single.compiled.json")
+    state = importlib.import_module("axiom_compose").load_corpus_from_roots([two.root])
+    builder.build_program(two.root, found(two.root, "single"), *files, state, two.engine)
+    spec = yaml.safe_load((two.root / "programs/us/single/fy-2026.yaml").read_text())
+    imports = yaml.safe_load(files[0].read_text())["imports"]
+    assert imports == [f"us:{path}" for path in spec["scope"]["federal"]]
+    assert sorted(path.name for path in Path("out").iterdir()) == sorted(path.name for path in files)
+
+
+def test_a_link_is_refused_before_the_file_behind_it_is_read(two) -> None:
+    file = two.root / "programs/us/single/fy-2026.yaml"
+    file.rename(two.root / "elsewhere.yaml")
+    (two.root / "elsewhere.yaml").write_text("[")
+    file.symlink_to(two.root / "elsewhere.yaml")
+    with pytest.raises(RuntimeError, match="fy-2026.yaml isn't a file of its own"):
+        builder.discover_specs(two.root)
+
+
+def test_no_caller_brings_a_composer_of_its_own() -> None:
+    assert "composer" not in inspect.signature(builder.build_program).parameters
+
+
+def test_the_second_pin_is_read_once_also_if_it_is_no_good(
+    two, tmp_path: Path, monkeypatch, capfd
+) -> None:
+    for program in ("us/small", "us/single"):
+        assemble(two.root, program)
+    pin(two.root, "0" * 40)
+
+    def try_and_repair(*rest, run=builder.assembled_composer):
+        try:
+            return run(*rest)
+        finally:
+            pin(two.root, two.ref)
+
+    monkeypatch.setattr(builder, "assembled_composer", try_and_repair)
+    assert run_build(two.root, tmp_path / "dist", two.engine) == 1
+    assert capfd.readouterr().err.count("has no axiom-compose at " + "0" * 40) >= 2
+    assert not list((tmp_path / "dist").glob("*.compiled.json"))
 
 
 def test_a_pin_never_gets_the_files_of_an_earlier_one(two, tmp_path: Path) -> None:

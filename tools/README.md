@@ -37,8 +37,10 @@ request, `.axiom/composer/<path>.slot-map.yaml`, and refuses a file that has onl
 the two, or that has a link or a `..` in its path. For an assembled program, set
 `AXIOM_ASSEMBLED_COMPOSE_CHECKOUT` to a clone of axiom-compose that has this commit; the
 build takes the composer's files from the commit itself. The clone has to lie outside this
-checkout, because the ordinary composer reads every YAML file in it. The program's manifest entry and its provenance name the version and the commit in
-`composer`. The manifest's `composer_version` is for every other program.
+checkout, because the ordinary composer reads the YAML files in it, companion tests
+(`*.test.yaml`, `*.test.yml`) excepted. The program's manifest entry and its provenance
+name the version and the commit in `composer`. The manifest's `composer_version` is for
+every other program.
 
 Run locally. The ordinary composer is then the axiom-compose that is installed; only the
 workflow installs the pinned one. So install the commit in `axiom_compose_ref` first:
