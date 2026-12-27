@@ -72,7 +72,9 @@ ENTRY = {
     "compat": {"built_by_engine": ENGINE},
 }
 # These are checked if the entry has them. Releases before rulespec-us#4486 have none.
+# Only an assembled program has a composer_ref.
 OPTIONAL = {
+    "composer_ref": str,
     "rulespec_sha256": str,
     "dated_rule_joins": [{"periods": [{"modules": {"*": str}}]}],
     "joined_modules": {"archive": str, "archive_sha256": str, "modules": {"*": str}},
@@ -138,8 +140,9 @@ def released_provenance(content: bytes, manifest: Mapping, entry: Mapping) -> di
         **{field: as_text(manifest[field]) for field in ("corpus", "composer_version", "engine_version")},
         **{field: as_text(entry[field]) for field in ("spec_path", "spec_sha256", "compat")},
     }
-    if "dated_rule_joins" in entry:
-        recorded["dated_rule_joins"] = as_text(entry["dated_rule_joins"])
+    for field in ("composer_ref", "dated_rule_joins"):
+        if field in entry:
+            recorded[field] = as_text(entry[field])
     if different := sorted(f for f in {*stated, *recorded} if stated.get(f) != recorded.get(f)):
         raise RebuildError(f"the manifest differs from the program's provenance in {different}")
     built_by = entry["compat"]["built_by_engine"]

@@ -30,6 +30,14 @@ downloaded artifact was built by this workflow from this repo:
 gh attestation verify manifest.json --repo TheAxiomFoundation/rulespec-us
 ```
 
+A program file that `axiom-encode programs assemble` wrote is composed by the
+axiom-compose commit in `axiom_assembled_compose_ref`; every other program by the one
+in `axiom_compose_ref`. The build tells them apart by the file's first line and by its
+request, `.axiom/composer/<path>.slot-map.yaml`, and refuses a file that has only one of
+the two. For an assembled program, set `AXIOM_ASSEMBLED_COMPOSE_CHECKOUT` to a clean
+checkout of axiom-compose at that commit. Its manifest entry and its provenance name the
+commit as `composer_ref`.
+
 Run locally:
 
 ```bash
