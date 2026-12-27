@@ -82,12 +82,34 @@ class SpecBuild:
     artifact_name: str
 
 
+class _SpecLoader(yaml.SafeLoader):
+    """Refuses a key that stands twice. YAML would drop the first one without a message.
+
+    A merge key (``<<``) is refused too, because it can bring such keys along unseen.
+    """
+
+    def construct_mapping(self, node, deep=False):
+        keys = [key.value for key, _ in node.value]
+        for place, (key, _) in enumerate(node.value):
+            if key.tag == "tag:yaml.org,2002:merge":
+                raise ValueError(f"a program file can't have a merge key (<<){key.start_mark}")
+            if key.value in keys[:place]:
+                raise ValueError(f"the key {key.value} stands twice{key.start_mark}")
+        return super().construct_mapping(node, deep)
+
+
+def read_spec(path: Path):
+    """The content of a program file."""
+    with path.open("rb") as file:
+        return yaml.load(file, Loader=_SpecLoader)
+
+
 def discover_specs(root: Path) -> list[SpecBuild]:
     builds: list[SpecBuild] = []
     for path in sorted((root / "programs").rglob("*.yaml")):
         if path.name.endswith(".test.yaml"):
             continue
-        spec = yaml.safe_load(path.read_text())
+        spec = read_spec(path)
         if not isinstance(spec, dict) or "program" not in spec:
             continue
         program_field = str(spec["program"])
@@ -476,7 +498,9 @@ def build_program(
         join = dated_rule_join.join_dated_rules(series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
-        return engine_compile(root, module_path, artifact_path, engine_bin), []
+        engine_version = engine_compile(root, module_path, artifact_path, engine_bin)
+        check_last_days(root / build.spec_path, artifact_path)
+        return engine_version, []
 
     replaced = {
         modules[target][0]: dataclasses.replace(
@@ -504,6 +528,7 @@ def build_program(
     stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
+    check_last_days(root / build.spec_path, artifact_path)
     for entry in join.report:
         for period in entry["periods"]:
             period["modules"] = {
@@ -526,6 +551,67 @@ def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) ->
         raise RuntimeError(result.stderr.strip() or result.stdout.strip())
     match = re.search(r"^engine_version:\s*(\S+)", result.stdout, re.M)
     return match.group(1) if match else "unknown"
+
+
+# The only form of an entry with a last day that the build can compare so far.
+DATED_FIELDS = frozenset(
+    "pattern name formula source entity dtype period unit effective_from effective_to".split()
+)
+
+
+def check_last_days(spec_path: Path, artifact: Path) -> None:
+    """Refuse an artifact that doesn't keep the last day of an entry of its program file.
+
+    An entry under ``transformations`` can give its first and last day
+    (``effective_from``, ``effective_to``). A composer may drop a field that it doesn't
+    know, and the program would then answer for every later day.
+
+    One form can be compared: a ``derived_formula`` with a name that nothing else in
+    the compiled program has. It has to be there as one rule with one version and these
+    two days. The program's own rule has no address (``id``). With one, a rule file has
+    a rule of that name too, and could set its amount. Any other entry with a last day
+    is refused, and so is a last day anywhere else in the file.
+    """
+    spec = read_spec(spec_path)
+    listed = [entry for entry in spec.get("transformations") or () if isinstance(entry, dict)]
+    dated = [entry for entry in listed if "effective_to" in entry]
+    if _count_key(spec, "effective_to") != len(dated):
+        raise RuntimeError(f"{spec_path.name} has an effective_to that isn't a field of one of its transformations")
+    program = json.loads(artifact.read_text())["program"] if dated else {}
+    for entry in dated:
+        name = entry.get("name")
+        # A relation of a rule file is called us:statutes/1#relation.NAME.
+        found = [
+            (kind, rule)
+            for kind in ("parameters", "relations", "derived")
+            for rule in program.get(kind, ())
+            if rule["name"].rsplit("#", 1)[-1].removeprefix("relation.") == name
+        ]
+        if (
+            entry.get("pattern") != "derived_formula"
+            or not entry.keys() <= DATED_FIELDS
+            or [other.get("name") for other in listed].count(name) != 1
+            or [kind for kind, _ in found] != ["derived"]
+            or found[0][1].get("id")
+        ):
+            raise RuntimeError(
+                f"{name}: its last day can't be compared yet, only that of a derived_formula "
+                "with a name that nothing else has"
+            )
+        stated = [(str(entry.get("effective_from")), str(entry["effective_to"]))]
+        versions = found[0][1].get("versions") or ()
+        compiled = [(version.get("effective_from"), version.get("effective_to")) for version in versions]
+        if compiled != stated:
+            raise RuntimeError(
+                f"{name}: the program file says {stated[0][0]} to {stated[0][1]}, the compiled program {compiled}"
+            )
+
+
+def _count_key(value: object, key: str) -> int:
+    """How often a key stands in a document, at any depth."""
+    if isinstance(value, dict):
+        return (key in value) + sum(_count_key(item, key) for item in value.values())
+    return sum(_count_key(item, key) for item in value) if isinstance(value, list) else 0
 
 
 def exact_float(text: str) -> float:

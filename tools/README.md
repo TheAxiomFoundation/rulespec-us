@@ -92,45 +92,46 @@ A SNAP program lists the modules of all the declared years, or its State stands
 in `WAITING` in `tests/test_snap_programs_fiscal_2027.py` with the reason. That
 test fails when a module is missing, and when a waiting State lists a new year.
 
-### Give a program the later year
+### Declare the later year
 
-Nobody edits the list of a program file, or a yearly series, by hand. When the
-signed files of the later year are on main:
+Nobody edits the list of yearly series by hand. When the signed file of the later year
+is on main, a script declares it as the next year of the older file:
 
 ```bash
-python tools/extend_program_years.py programs/us/fiit/fy-2026.yaml \
+python tools/extend_program_years.py \
   --join us:policies/irs/rev-proc-2025-32/capital-gains \
          us:policies/irs/rev-proc-2026-35/section-3/03
 ```
 
-It reads a commit of main and writes the series entry for each `--join`, the
-program file with the later files at the end of its list, and a record,
-`.axiom/program-years/us/fiit/fy-2026.json`. The same commit and arguments give
-the same bytes. It writes no formula and picks none of two files with one rule
-name: it says why and writes nothing. It also writes nothing until somebody has
-named the issue for each open amount, with `--issue ISSUE RULE...`:
+It reads a commit of main and writes one series entry for each `--join`. The same
+commit and arguments give the same bytes. An encoding manifest has to record the later
+file with this content. The script doesn't check the manifest's signature, and it asks
+for no manifest of the older file. It writes no program file.
 
-- a new amount that is printed in a later file and that no rule reads;
-- a State's amount that starts in the old year and has no end.
+It joins the rules that both files have. If another file of the agency has one of them
+too, with a version that starts in one of the two years, it says so and writes nothing.
+It doesn't look for a second file with a rule that only the later file has.
 
-The record names the commit, the script, every rule file read (sha256), those
-issues and the *stops*: rules outside the series that would go on with an amount
-of the old year. `tools/dated_rule_stops.py` can end them with that year; the
-build doesn't call it yet, and until it does no record with a stop is accepted.
-
-`tests/test_program_years_guard.py` runs the script again for each pull request
-that changes a program file, a record or the series file, and refuses it if one
-byte differs. It accepts one other change: the later year goes again, with its
-record, back to the last program file on main that had none. A program that got
-its later year before this script gets its first record from a run of its own.
-
-Each record must also fit the rule files of today. If a change to a rule file or
-to the series would add a later file, a stop or an open amount to a program, it
-brings the new record along: commit the change, run the script for the program
-with `--main HEAD`, and commit what it writes. A change to the script alone needs
-no new record; the next run writes it.
+`tests/test_program_years_guard.py` derives each new entry again for the pull request
+that brings it, and refuses it if one byte differs. It refuses every change to a program
+file, because it has no check for one yet. That holds for the tariff schedule too:
+`tools/generate_schedule_compositions.py` writes its programs and can compare them
+(`--check`), but the guard doesn't ask it. In both cases, main's last change of the
+file may be undone. Taking a file away is refused, also if that change had added it.
 
 A series has two periods so far. For a third one the script needs a further step.
+
+### The last day of an answer
+
+An entry under `transformations` in a program file can have an `effective_to`. After
+the engine ran, the build compares it with the compiled program. It can compare one
+form so far: a `derived_formula` with a name that nothing else in the program has. The
+compiled program must have it as one rule with one version, and with the first and
+last day of the file. Every other last day is refused. No program file has one yet, and
+the composer that is pinned today would drop it without a message.
+
+The build also refuses a program file in which a key stands twice, or one with a merge
+key (`<<`), which could hide that.
 
 ## Check the January 2026 Colorado SNAP direct output
 
