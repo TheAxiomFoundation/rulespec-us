@@ -51,7 +51,6 @@ import yaml
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dated_rule_join  # noqa: E402
-import dated_rule_stops  # noqa: E402
 
 MANIFEST_FORMAT_VERSION = 1
 # The compiled-artifact format generation this builder is known to work with.
@@ -463,9 +462,7 @@ def build_program(
     builds many programs.
     """
     join = None
-    spec = Path(build.spec_path)
-    recorded = spec.parts[:1] == ("programs",) and (root / dated_rule_stops.record_name(spec)).is_file()
-    if series or recorded or dated_rule_stops.assembled(root / spec):
+    if series:
         from axiom_compose import load_spec, with_corpus_index
 
         if modules is None:
@@ -477,10 +474,11 @@ def build_program(
         for target in scope:
             module_file(root, target)  # Refuse a bad name before anything is staged.
         join = dated_rule_join.join_dated_rules(series, scope, payloads)
-        join = dated_rule_stops.end_rules(root, build.spec_path, join, series, scope, payloads)
     if join is None:
         compose_spec(root, build, module_path, corpus_state)
-        return engine_compile(root, module_path, artifact_path, engine_bin), []
+        engine_version = engine_compile(root, module_path, artifact_path, engine_bin)
+        check_last_days(root / build.spec_path, artifact_path)
+        return engine_version, []
 
     replaced = {
         modules[target][0]: dataclasses.replace(
@@ -508,7 +506,7 @@ def build_program(
     stage = joined_stage(build, module_path)
     stage_joined_corpus(root, stage, scope, join.payloads)
     engine_version = engine_compile(stage, module_path, artifact_path, engine_bin)
-    dated_rule_stops.check_compiled(artifact_path, join)
+    check_last_days(root / build.spec_path, artifact_path)
     for entry in join.report:
         for period in entry["periods"]:
             period["modules"] = {
@@ -531,6 +529,44 @@ def engine_compile(root: Path, module: Path, artifact: Path, engine_bin: str) ->
         raise RuntimeError(result.stderr.strip() or result.stdout.strip())
     match = re.search(r"^engine_version:\s*(\S+)", result.stdout, re.M)
     return match.group(1) if match else "unknown"
+
+
+def check_last_days(spec_path: Path, artifact: Path) -> None:
+    """Refuse an artifact that doesn't keep the last day of an entry of its program file.
+
+    An entry under ``transformations`` can give its first and last day
+    (``effective_from``, ``effective_to``). A composer may drop a field that it doesn't
+    know, and the program would then answer for every later day. So each entry with a
+    last day has to be exactly one compiled rule with exactly one version, and with
+    these two days. A last day anywhere else in the file is refused, because nothing
+    would compare it.
+    """
+    spec = yaml.safe_load(spec_path.read_text())
+    listed = spec.get("transformations") or ()
+    dated = [entry for entry in listed if isinstance(entry, dict) and "effective_to" in entry]
+    if _count_key(spec, "effective_to") != len(dated):
+        raise RuntimeError(f"{spec_path.name} has an effective_to that isn't a field of one of its transformations")
+    program = json.loads(artifact.read_text())["program"] if dated else {}
+    rules = [*program.get("parameters", ()), *program.get("derived", ())]
+    for entry in dated:
+        stated = [(str(entry.get("effective_from")), str(entry["effective_to"]))]
+        compiled = [
+            [(version.get("effective_from"), version.get("effective_to")) for version in rule.get("versions") or ()]
+            for rule in rules
+            if rule.get("name") == entry.get("name")
+        ]
+        if compiled != [stated]:
+            raise RuntimeError(
+                f"{entry.get('name')} answers from {stated[0][0]} to {stated[0][1]} in {spec_path.name}. "
+                f"The compiled program has other days for it (one list for each rule): {compiled}"
+            )
+
+
+def _count_key(value: object, key: str) -> int:
+    """How often a key stands in a document, at any depth."""
+    if isinstance(value, dict):
+        return (key in value) + sum(_count_key(item, key) for item in value.values())
+    return sum(_count_key(item, key) for item in value) if isinstance(value, list) else 0
 
 
 def exact_float(text: str) -> float:
@@ -653,7 +689,7 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
 
     print("Loading shared RuleSpec corpus", flush=True)
     corpus_state = load_corpus_from_roots([root]) if builds else None
-    modules = corpus_modules(root, corpus_state) if builds and series else None
+    modules = corpus_modules(root, corpus_state) if builds and series else {}
 
     for build in builds:
         spec_rel = str(build.spec_path)

@@ -92,46 +92,33 @@ A SNAP program lists the modules of all the declared years, or its State stands
 in `WAITING` in `tests/test_snap_programs_fiscal_2027.py` with the reason. That
 test fails when a module is missing, and when a waiting State lists a new year.
 
-### Give a program the later year
+### Declare the later year
 
-Nobody edits the list of a program file, or a yearly series, by hand. When the
-signed files of the later year are on main:
+Nobody edits a program file or the list of yearly series by hand. A program file
+comes from `axiom-encode programs assemble` alone. When the signed files of the later
+year are on main, a script declares them as the next year:
 
 ```bash
-python tools/extend_program_years.py programs/us/fiit/fy-2026.yaml \
+python tools/extend_program_years.py \
   --join us:policies/irs/rev-proc-2025-32/capital-gains \
          us:policies/irs/rev-proc-2026-35/section-3/03
 ```
 
-It reads a commit of main and writes the series entry for each `--join`, the
-program file with the later files at the end of its list, and a record,
-`.axiom/program-years/us/fiit/fy-2026.json`. The same commit and arguments give
-the same bytes. It writes no formula and picks none of two files with one rule
-name: it says why and writes nothing. It also writes nothing until somebody has
-named the issue for each open amount, with `--issue ISSUE RULE...`:
+It reads a commit of main and writes one series entry for each `--join`. The same
+commit and arguments give the same bytes. It picks none of two files with one rule
+name: it says why and writes nothing.
 
-- a new amount that is printed in a later file and that no rule reads;
-- a State's amount that starts in the old year and has no end.
+`tests/test_program_years_guard.py` derives each new entry again for the pull request
+that brings it, and refuses it if one byte differs. It refuses every change to a
+program file, because nothing in this repository can check the assembler's work yet.
+Both may go back to what main had before.
 
-The record names the commit, the script, every rule file read (sha256), those
-issues and the *stops*: rules outside the series that would go on with an amount
-of the old year. The build ends them with that year (`tools/dated_rule_stops.py`),
-in the record or not. A program that `axiom-encode programs assemble` wrote names a
-record of its own, and the build refuses it without that record. After the engine
-ran, the build looks at the compiled program: it refuses it if a stopped rule could
-still answer after its last day, isn't there, or has other days than its file.
+### The last day of an answer
 
-`tests/test_program_years_guard.py` runs the script again for each pull request
-that changes a program file, a record or the series file, and refuses it if one
-byte differs. It accepts one other change: the later year goes again, with its
-record, back to the last program file on main that had none. A program that got
-its later year before this script gets its first record from a run of its own.
-
-Each record must also fit the rule files of today. If a change to a rule file or
-to the series would add a later file, a stop or an open amount to a program, it
-brings the new record along: commit the change, run the script for the program
-with `--main HEAD`, and commit what it writes. A change to the script alone needs
-no new record; the next run writes it.
+An entry under `transformations` in a program file can have an `effective_to`. After
+the engine ran, the build looks at the compiled program: the entry has to be exactly
+one rule with one version, and with the first and last day of the file. Otherwise the
+build fails. The composer that is pinned today drops the last day without a message.
 
 A series has two periods so far. For a third one the script needs a further step.
 
