@@ -31,12 +31,11 @@ KNOWN_MISSING_COMPANION_TESTS = [
     "us-ny/regulations/18-nycrr/387/9/a/2.yaml",
     "us-sc/policies/dss/snap-policy-manual/page-398.yaml",
 ]
-# Modules outside CONTENT_DIRS, which no other check reads. This list only gets
-# shorter. The one module came with #881; it holds the Missouri SNAP utility
-# standards. Remove its two entries when the signed deletion of the module has
-# merged. The deletion comes after the pages of 1115.035.25 are encoded again
-# under us-mo/policies. An entry whose file is gone does not fail, because a
-# signed deletion pull request cannot change this file.
+# Files outside CONTENT_DIRS. The validator, the engine load and the module tests
+# do not read them; only the manifest hash test does. This list only gets shorter.
+# The one module came with #881 and holds the Missouri SNAP utility standards.
+# Remove it, with its two entries here, when the pages of 1115.035.25 are encoded
+# again under us-mo/policies.
 KNOWN_OUTSIDE_CONTENT_DIRS = {
     "us-mo/manual/dss/snap/1115-000-00/1115-035-00/1115-035-25/block-1.test.yaml",
     "us-mo/manual/dss/snap/1115-000-00/1115-035-00/1115-035-25/block-1.yaml",
@@ -190,8 +189,8 @@ def test_no_disallowed_roots_or_yaml_fixtures() -> None:
 def yaml_outside_content_dirs(root: Path) -> list[str]:
     """Every YAML file of a jurisdiction directory that no content dir holds.
 
-    The checks here, the validator and the engine load look for modules only in
-    CONTENT_DIRS, so a module in another folder passes CI without one check.
+    The validator, the engine load and the module tests look only in CONTENT_DIRS,
+    so CI does not validate a module in another folder.
     """
 
     outside: list[str] = []
@@ -209,11 +208,14 @@ def yaml_outside_content_dirs(root: Path) -> list[str]:
 
 
 def test_modules_are_only_in_content_dirs() -> None:
-    unknown = set(yaml_outside_content_dirs(ROOT)) - KNOWN_OUTSIDE_CONTENT_DIRS
+    outside = set(yaml_outside_content_dirs(ROOT))
 
-    assert sorted(unknown) == [], (
-        "No check reads a module in these folders. Put it under one of "
+    assert sorted(outside - KNOWN_OUTSIDE_CONTENT_DIRS) == [], (
+        "The validator does not read a module in these folders. Put it under one of "
         f"{', '.join(CONTENT_DIRS)}."
+    )
+    assert sorted(KNOWN_OUTSIDE_CONTENT_DIRS - outside) == [], (
+        "These files are gone. Remove their entries from KNOWN_OUTSIDE_CONTENT_DIRS."
     )
 
 
