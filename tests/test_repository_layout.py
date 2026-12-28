@@ -32,7 +32,8 @@ KNOWN_MISSING_COMPANION_TESTS = [
     "us-sc/policies/dss/snap-policy-manual/page-398.yaml",
 ]
 # Files outside CONTENT_DIRS. The validator, the engine load and the module tests
-# do not read them; only the manifest hash test does. This list only gets shorter.
+# do not read them. Only the manifest hash test reads the module, and nothing reads
+# its companion. This list only gets shorter.
 # The one module came with #881 and holds the Missouri SNAP utility standards.
 # Remove it, with its two entries here, when the pages of 1115.035.25 are encoded
 # again under us-mo/policies.
