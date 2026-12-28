@@ -319,6 +319,9 @@ def test_blank_strings_rejected(tmp_path):
         "us/statute/42/7. a",
         "us/statute/42/7- a",
         "us/statute/42/7 a_b",
+        "us-1/regulation/aac/title-7/chapter-45/7 AAC 45.525",
+        "us-a/statute/42/7 a",
+        "us-" + "a" * 33 + "/statute/42/7 a",
         "us/statute/4_2/7 a",
         "us/statute/42/7 " + "a" * 511,
         "us/statute" + "/a" * 62 + "/7 a",
@@ -343,6 +346,7 @@ def test_corpus_citation_path_canonical(tmp_path, path):
         "us/statute" + "/a" * 61 + "/7 a",
         # Without a space nothing changes, also where axiom-encode is stricter.
         "us/statute/4_2/a.",
+        "us-1/statute/42",
         "us/statute/42/" + "a" * 513,
     ],
 )
