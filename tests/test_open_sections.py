@@ -187,10 +187,14 @@ def test_another_way_to_write_a_name_is_no_way_in(tree, name) -> None:
     assert (f"{LIST} isn't closed" if name == f"{B}#x" else "no rule file has this name") in reasons[0]
 
 
-@pytest.mark.parametrize("name", [B, "../../us/regulations/7-cfr/273/2/b.yaml"])
-def test_a_file_that_extends_another_reads_it(tree, name) -> None:
+@pytest.mark.parametrize("name, reason", [
+    (B, f"{LIST} isn't closed"),
+    ("../../us/regulations/7-cfr/273/2/b.yaml", "no rule file has this name"),
+])
+def test_a_file_that_extends_another_reads_it_by_its_module_name_alone(tree, name, reason) -> None:
     new = Files({**tree, **module_files(PAGE, {**rule_file(PAGE), "extends": name})})
-    assert f"The way there: {PAGE} -> {name}." in refused(new)[0]
+    found = refused(new)[0]
+    assert reason in found and f"The way there: {PAGE} -> {name}." in found
 
 
 @pytest.mark.parametrize("list_text", ["closed", None, "without the file"])
@@ -671,9 +675,14 @@ def test_accepted_keys_and_composer_whitespace(tree):
             refused(changed(tree, SPEC=text))
 
 
-def test_program_discovery_matches_the_build(tree):
+def test_program_discovery_matches_the_build(tree, tmp_path):
     tree["programs/a.test.yaml"] = "tests: []"
-    assert list(tool.programs(tree)) == [SPEC]
+    tree["programs/us/other.yaml"] = program(PAGE).replace("us-ca/snap", "us/other")
+    for path in tree.under("programs"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(tree[path])
+    built = {str(one.spec_path) for one in years.builder.discover_specs(tmp_path)}
+    assert set(tool.programs(tree)) == built == {SPEC, "programs/us/other.yaml"}
 
 
 @pytest.mark.parametrize("path", [SPEC, "programs/a.slot-map.yaml"])

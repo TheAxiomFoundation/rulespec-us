@@ -870,9 +870,17 @@ def test_a_module_name_as_the_repository_has_them_is_taken(target: str, file: st
     assert builder.module_file(Path(), target) == Path(file)
 
 
+@pytest.mark.parametrize("sections_checked, message", [
+    (True, "programs/us/small/fy-2026.yaml can't read us:../../../../draft.rulespec yet: no rule file has this name."),
+    (False, "FAIL programs/us/small/fy-2026.yaml: 'us:../../../../draft.rulespec' doesn't name a module\n"),
+])
 def test_the_build_stages_nothing_if_an_import_leads_out(
-    stand_in, composer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    stand_in, composer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+    sections_checked: bool, message: str,
 ) -> None:
+    """The check of open sections stops the build first. Without it the build stops by itself."""
+    if not sections_checked:
+        monkeypatch.setattr("open_sections.refusals", lambda *_: {})
     root = Path(shutil.copytree(stand_in.root, tmp_path / "a/b/rulespec-us"))
     with (root / Y2).open("a") as module:
         module.write("imports: ['us:../../../../draft.rulespec']\n")
@@ -889,10 +897,7 @@ def test_the_build_stages_nothing_if_an_import_leads_out(
     assert run_build(root, tmp_path / "dist", stand_in.engine, "--check") == 1
     assert (temporary / "draft.rulespec.yaml").read_text() == "format: temporary\n"
     assert not staged
-    assert (
-        "FAIL programs/us/small/fy-2026.yaml: 'us:../../../../draft.rulespec' doesn't name a module\n"
-        in capsys.readouterr().err
-    )
+    assert message in capsys.readouterr().err
 
 
 def test_a_replacement_of_the_commit_is_not_read(stand_in, tmp_path: Path) -> None:

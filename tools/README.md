@@ -152,8 +152,8 @@ python tools/open_sections.py
 
 `make` checks the release and its US regulation files against the pin.
 It writes `.axiom/open-sections/us/regulations/7-cfr/273/9.yaml`.
-Each paragraph in `rows.paragraphs` belongs to its own line or the nearest
-line above it. The row `.` covers text outside the stored paragraphs.
+Each paragraph in `rows.paragraphs` belongs to its own line or its nearest
+parent's line. The row `.` covers text outside the stored paragraphs.
 
 | Example line | What to do |
 | --- | --- |
@@ -171,6 +171,9 @@ Use `why` to explain keeping a file, including any difference between its
 citation and its row. For a file no program reads, use `old: true` if its
 replacement will use the same path. It counts as missing. Remove `old`
 in the pull request that lands the replacement.
+
+Put a new file that cites only these sections into the section's folder
+and on a line of its list.
 
 ### Programs and other repositories
 
