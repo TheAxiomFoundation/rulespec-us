@@ -31,6 +31,16 @@ KNOWN_MISSING_COMPANION_TESTS = [
     "us-ny/regulations/18-nycrr/387/9/a/2.yaml",
     "us-sc/policies/dss/snap-policy-manual/page-398.yaml",
 ]
+# Modules outside CONTENT_DIRS, which no other check reads. This list only gets
+# shorter. The one module came with #881; it holds the Missouri SNAP utility
+# standards. Remove its two entries when the signed deletion of the module has
+# merged. The deletion comes after the pages of 1115.035.25 are encoded again
+# under us-mo/policies. An entry whose file is gone does not fail, because a
+# signed deletion pull request cannot change this file.
+KNOWN_OUTSIDE_CONTENT_DIRS = {
+    "us-mo/manual/dss/snap/1115-000-00/1115-035-00/1115-035-25/block-1.test.yaml",
+    "us-mo/manual/dss/snap/1115-000-00/1115-035-00/1115-035-25/block-1.yaml",
+}
 KNOWN_SHAPE_ISSUES = ["us-ca/regulations/mpp/63-406/1.yaml"]
 KNOWN_UNCOVERED_DERIVED_RULES = [
     "us/statutes/42/415/a.yaml#aime_in_first_pia_segment",
@@ -175,6 +185,62 @@ def test_no_disallowed_roots_or_yaml_fixtures() -> None:
     assert disallowed_roots == []
     assert yaml_fixtures == []
     assert stray_yaml == []
+
+
+def yaml_outside_content_dirs(root: Path) -> list[str]:
+    """Every YAML file of a jurisdiction directory that no content dir holds.
+
+    The checks here, the validator and the engine load look for modules only in
+    CONTENT_DIRS, so a module in another folder passes CI without one check.
+    """
+
+    outside: list[str] = []
+    for jurisdiction in sorted(root.iterdir()):
+        if not jurisdiction.is_dir() or not JURISDICTION_DIR_RE.match(jurisdiction.name):
+            continue
+        for path in sorted(jurisdiction.rglob("*")):
+            relative = path.relative_to(root)
+            if (
+                path.suffix.lower() in {".yaml", ".yml"}
+                and relative.parts[1] not in CONTENT_DIRS
+            ):
+                outside.append(relative.as_posix())
+    return outside
+
+
+def test_modules_are_only_in_content_dirs() -> None:
+    unknown = set(yaml_outside_content_dirs(ROOT)) - KNOWN_OUTSIDE_CONTENT_DIRS
+
+    assert sorted(unknown) == [], (
+        "No check reads a module in these folders. Put it under one of "
+        f"{', '.join(CONTENT_DIRS)}."
+    )
+
+
+def test_a_module_outside_the_content_dirs_is_found(tmp_path: Path) -> None:
+    for name in (
+        "us/statutes/7/2017.yaml",
+        "us-mo/policies/dss/snap/page-1.yaml",
+        "us-mo/policies/dss/snap/page-1.test.yaml",
+        "us-mo/manual/dss/snap/page-1.yaml",
+        "us-mo/manual/dss/snap/page-1.test.yaml",
+        "us-mo/policy/page-2.yml",
+        "us-xx/manual/page-3.yaml",
+        "us/page-4.yaml",
+        "us-mo/manual/README.md",
+        "programs/us-mo/snap/fy-2026.yaml",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("format: rulespec/v1\n")
+
+    assert yaml_outside_content_dirs(tmp_path) == [
+        "us/page-4.yaml",
+        "us-mo/manual/dss/snap/page-1.test.yaml",
+        "us-mo/manual/dss/snap/page-1.yaml",
+        "us-mo/policy/page-2.yml",
+        "us-xx/manual/page-3.yaml",
+    ]
 
 
 def test_rulespec_files_have_companion_tests() -> None:
