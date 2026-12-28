@@ -685,6 +685,20 @@ def build_all(args: argparse.Namespace, workdir: Path) -> int:
             "written. Give a new or empty folder with --dist."
         )
 
+    # Reject the whole release before compilation, including specs on the compile allowlist.
+    import open_sections
+
+    tree = open_sections.years.Folder(root)
+    try:
+        refused = open_sections.refusals(tree, open_sections.read_lists(tree))
+    except (ValueError, yaml.YAMLError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    if refused:
+        for reasons in refused.values():
+            print(*reasons, sep="\n", file=sys.stderr)
+        return 1
+
     builds = discover_specs(root)
     allowlist = load_allowlist(root)
     series = dated_rule_join.load_series(root)

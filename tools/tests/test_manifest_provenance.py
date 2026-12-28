@@ -188,12 +188,12 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
     from types import SimpleNamespace
 
     root = tmp_path / "rulespec-us"
-    root.mkdir()
-    builds = []
+    (root / "programs/us").mkdir(parents=True)
+    (root / "us/statutes").mkdir(parents=True)
+    (root / "us/statutes/1.yaml").write_text("rules: []\n")
     for name in ("first", "second"):
-        path = Path(f"{name}.yaml")
-        (root / path).write_text(name)
-        builds.append(bpa.SpecBuild(path, "us", name, "2026", [], name))
+        spec = {"program": f"us/{name}", "period": "2026", "outputs": [name], "scope": {"federal": ["statutes/1"]}}
+        (root / f"programs/us/{name}.yaml").write_text(json.dumps(spec))
     state = object()
     loads = []
     compositions = []
@@ -214,11 +214,10 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
         return "0.2.2"
 
     monkeypatch.setitem(sys.modules, "axiom_compose", SimpleNamespace(
-        load_corpus_from_roots=load, load_spec=lambda path: path.read_text(), compose=compose,
+        load_corpus_from_roots=load, load_spec=lambda path: bpa.read_spec(path)["outputs"][0], compose=compose,
     ))
     monkeypatch.setattr(sys, "argv", ["build", "--root", str(root)])
     monkeypatch.setenv("AXIOM_RULES_ENGINE_BIN", "test-engine")
-    monkeypatch.setattr(bpa, "discover_specs", lambda root: builds)
     monkeypatch.setattr(bpa, "corpus_provenance", lambda root: {})
     monkeypatch.setattr(bpa, "composer_version", lambda: "test")
     monkeypatch.setattr(bpa, "engine_build_sha", lambda engine: "a" * 40)

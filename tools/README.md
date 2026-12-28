@@ -133,6 +133,86 @@ the composer that is pinned today would drop it without a message.
 The build also refuses a program file in which a key stands twice, or one with a merge
 key (`<<`), which could hide that.
 
+## A section in several files
+
+For 7 CFR 273.1, 273.2, 273.7, 273.8, 273.9, 273.10, 273.11 and 273.24,
+land the section’s list on main first. Then sign and merge its paragraphs
+one at a time.
+
+### Start a list
+
+Use the pinned release folder containing `releases/` and
+`data/corpus/provisions/`. For 273.9, run
+
+```bash
+python tools/open_sections.py make us/regulations/7-cfr/273/9 \
+  --section us/regulation/7/273/9 --corpus RELEASE_FOLDER
+python tools/open_sections.py
+```
+
+`make` checks the release and its US regulation files against the pin.
+It writes `.axiom/open-sections/us/regulations/7-cfr/273/9.yaml`.
+Each paragraph in `rows.paragraphs` belongs to its own line or the nearest
+line above it. The row `.` covers text outside the stored paragraphs.
+
+| Example line | What to do |
+| --- | --- |
+| `{row: c/4, file: c/4}` | Put the rule in `us/regulations/7-cfr/273/9/c/4.yaml`. |
+| `{row: d/6, nothing: A heading.}` | Explain why there is nothing to compute. |
+| `{row: g/4, elsewhere: us/regulation/7/273/2/i, why: Expedited service.}` | Name the other section and give the reason. |
+| `{row: b/2, open: Who counts?}` | Settle the question before closing. |
+
+Name each file already on main. If a program reads it today, put its
+module name only under `replaces`. Give the new files other names, such
+as `j/1.yaml` beside `j.yaml`. Existing programs keep the old text
+until they switch.
+
+Use `why` to explain keeping a file, including any difference between its
+citation and its row. For a file no program reads, use `old: true` if its
+replacement will use the same path. It counts as missing. Remove `old`
+in the pull request that lands the replacement.
+
+### Programs and other repositories
+
+A section stays open until its list has `closed.report` and everything the
+section reads is finished. For each `file` in `lines`, remove the list path’s
+`.axiom/open-sections/` prefix and replace its `.yaml` suffix with
+`/<file>.yaml`. `replaces` holds older module names, including whole sections.
+
+Programs for people can keep reading the files they read on main today.
+Until the list closes, they cannot start reading a file of the section or
+anything that reads it. Check each import separately. Even after
+closure, only existing readers may use a file in `replaces`. No program
+may read that file alongside a new one from the list.
+
+Keep release programs under `programs/`. Use `federal` and `state` in
+`scope`. The check follows imports and `extends` through State pages and
+compositions. Tests-only programs may read finished files on open lists.
+Put them and assembler requests (`*.slot-map.yaml`) in
+`.axiom/composer/tests-only/` and mark each one `tests_only: true`.
+
+### Review and close
+
+Run `make` after a pin change. Review new open lines and the files it keeps
+for paragraphs that disappeared. It drops other lines for those paragraphs.
+You can split a row or fold it into its parent if every stored paragraph
+still has a line. Put retired module names under `replaces`.
+
+Resolve every open question and sign each file. For a deferred output
+in this section, another line must assign the row to a different file.
+A bare output name belongs to this section. Have an independent reader
+review the whole section and everything it reads. Land the closing alone.
+
+With `--corpus`, `close` checks the listed paragraphs against the pinned release.
+
+```bash
+python tools/open_sections.py close us/regulations/7-cfr/273/9 \
+  --report rulespec-us#1 --corpus RELEASE_FOLDER
+```
+
+Keep the list closed when the law changes. Add a new paragraph’s line
+and its signed file in the same pull request.
+
 ## Check the January 2026 Colorado SNAP direct output
 
 Use `program_inputs.py` with Python 3.11+, PyYAML, a compiled direct artifact
