@@ -192,7 +192,7 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
     builds = []
     for name in ("first", "second"):
         path = Path(f"{name}.yaml")
-        (root / path).write_text(name)
+        (root / path).write_text(f"program: {name}")
         builds.append(bpa.SpecBuild(path, "us", name, "2026", [], name))
     state = object()
     loads = []
@@ -227,7 +227,6 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
     monkeypatch.setattr(bpa, "artifact_schema_of", lambda artifact: 2)
     assert bpa.main() == 0
     assert loads == [[root]]
-    assert compositions == ["first", "second"]
-    assert compilations == ["first", "second"]
+    assert compositions == compilations == ["program: first", "program: second"]
     manifest = json.loads((root / "dist/manifest.json").read_text())
     assert len(manifest["programs"]) == 2
