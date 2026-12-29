@@ -302,11 +302,58 @@ def test_blank_strings_rejected(tmp_path):
         assert any(f".{field} must be a non-blank string" in issue for issue in check(ctx, entry(**{field: "  "}))), field
 
 
-@pytest.mark.parametrize("path", ["US/statute/42/403", "us/statute", "/us/statute/42", "us/statute/42/", "us//statute/42"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "US/statute/42/403",
+        "us/statute",
+        "/us/statute/42",
+        "us/statute/42/",
+        "us//statute/42",
+        "us/statute/42/ 403",
+        "us/statute/42/403 ",
+        "us/statute/42/403  a",
+        "us/statute/42/7 ..",
+        "us/statute/42/7 .a",
+        "us/statute/42/7 -a",
+        "us/statute/42/7. a",
+        "us/statute/42/7- a",
+        "us/statute/42/7 a_b",
+        "us-1/regulation/aac/title-7/chapter-45/7 AAC 45.525",
+        "us-a/statute/42/7 a",
+        "us-" + "a" * 33 + "/statute/42/7 a",
+        "us/statute/4_2/7 a",
+        "us/statute/42/7 " + "a" * 511,
+        "us/statute" + "/a" * 62 + "/7 a",
+        "us/statute" + ("/" + "a" * 511) * 8 + "/7 a",
+        "us/statute/42/403\ta",
+        "us/statute/42/403\n",
+        "us /statute/42/403",
+        "us/statute /42/403",
+    ],
+)
 def test_corpus_citation_path_canonical(tmp_path, path):
     bad = entry()
     bad["texts"][0]["corpus_citation_path"] = path
     assert any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), bad))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "us-ak/regulation/aac/title-7/chapter-45/7 AAC 45.525",
+        "us/statute/42/7 " + "a" * 510,
+        "us/statute" + "/a" * 61 + "/7 a",
+        # Without a space nothing changes, also where axiom-encode is stricter.
+        "us/statute/4_2/a.",
+        "us-1/statute/42",
+        "us/statute/42/" + "a" * 513,
+    ],
+)
+def test_corpus_citation_path_is_accepted(tmp_path, path):
+    good = entry()
+    good["texts"][0]["corpus_citation_path"] = path
+    assert not any("canonical corpus citation path" in issue for issue in check(make_repo(tmp_path), good))
 
 
 def test_needs_a_provision(tmp_path):
