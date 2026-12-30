@@ -42,6 +42,30 @@ lives at `us/statutes/7/2015/e.yaml`, `us-ca:regulations/mpp/63-300/1` at
 `us-ca/regulations/mpp/63-300/1.yaml`. Ids are identical to the
 pre-consolidation layout; only file locations changed.
 
+## PR oracle validation
+
+The **PR oracle validation** workflow runs the live profiles registered in
+the `axiom-oracles` commit pinned by `.axiom/workflow-toolchain.toml`.
+On PR and merge queue events, it selects profiles using the affected registry,
+the changed files, and each profile's imported RuleSpec modules and fixtures.
+The first profile compares combined person-level SNAP work requirements.
+
+Both revisions use the same hash-locked PolicyEngine runtime and receipted
+Axiom engine. The engine comes from the workflow toolchain. The SNAP profile
+temporarily selects the legacy engine when both revisions still use plural
+citations in 7 CFR 273.24 or its imports. The toolchain engine rejects those
+fields. The job records this compatibility run until the signed sources are
+migrated. See [axiom-oracles #455](https://github.com/TheAxiomFoundation/axiom-oracles/issues/455).
+
+Each suite uploads both reports and a paired summary. A new disagreement
+fails unless a reviewed disposition matches its case and output. Missing
+pairs and changed inputs fail independently of regressions. Setup, baseline,
+and candidate execution failures have separate statuses. An out-of-scope
+change reports `not_compared`.
+
+Keep the workflow optional while it executes the candidate's copy of the
+comparison tool. A required gate needs a protected runner and workflow.
+
 ## Known gaps (ratcheted)
 
 - `known-dangling.yaml`: program-spec scope entries that don't resolve to a
