@@ -1,4 +1,8 @@
 # Alabama SNAP / Food Assistance -- FY 2026
+#
+# For a household that has an application in hand or is certified, and for a full
+# month. In the month of an application made after the 1st only a part is due, and
+# the program doesn't work it out (rulespec-us#2871).
 
 program: us-al/snap
 period: 2026-01
@@ -7,11 +11,12 @@ outputs:
   - snap_eligible
   - snap_benefit
 
-auto_gate_outputs:
+acknowledged_incomplete:
   - snap_eligible
 
 scope:
   federal:
+    - regulations/7-cfr/273/2/j
     - regulations/7-cfr/273/3
     - regulations/7-cfr/273/4
     - regulations/7-cfr/273/5
@@ -20,6 +25,7 @@ scope:
     - regulations/7-cfr/273/8
     - regulations/7-cfr/273/9
     - regulations/7-cfr/273/10
+    - regulations/7-cfr/273/11/c
     - statutes/7/2012/j
     - statutes/7/2014/a
     - statutes/7/2014/d
@@ -28,6 +34,13 @@ scope:
     - statutes/7/2014/g
     - statutes/7/2017/a
     - regulations/7-cfr/273/24
+    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
+    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
+    - policies/usda/fns/snap-fy2027-cola/page-3
+    - policies/usda/fns/snap-fy2027-cola/page-4
+    - policies/usda/fns/snap-fy2027-cola/page-5
+    - policies/usda/fns/snap-fy2027-cola/page-6
+    - policies/usda/fns/snap-fy2027-cola/page-7
 
   state:
     - policies/dhr/poe/chapter-01-household-concept/103
@@ -100,27 +113,104 @@ scope:
     - policies/dhr/poe/chapter-17-simplified-reporting-procedures-for-all-households/1711
 
 transformations:
-  - pattern: all_of
+  # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
+  # members, because their income and savings count. They don't make the household
+  # eligible.
+  # Nor does a person who already takes part elsewhere this month: in another
+  # household, or with the same one in another county, project area or State
+  # (273.3(a)). No rule on file says this about a person, so the caller states it:
+  # "no" for a shelter resident whom 273.3(a) exempts.
+  - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
     entity: Person
     dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    conditions:
-      - snap_member_citizenship_or_alien_status_eligible
-      - snap_member_ssn_requirement_eligible
-      - snap_member_work_requirement_eligible
-      - snap_member_student_eligible
+    formula: |-
+      snap_member_citizenship_or_alien_status_eligible
+      and snap_member_ssn_requirement_eligible
+      and snap_member_work_requirement_eligible
+      and snap_member_student_eligible
+      and not snap_member_income_counted_in_entirety
+      and not member_already_participates_in_snap_elsewhere_this_month
 
-  - pattern: any_related
+  # 7 USC 2012(j) counts every elderly or disabled person in the list of members, by
+  # this fact. A person who may not take part is no member (7 CFR 273.1(b)(7)): their
+  # age doesn't lift the cap on the shelter deduction (273.9(d)(6)(ii)). A person
+  # disqualified under 273.11(c)(1) keeps the household's deductions as they were.
+  - pattern: derived_formula
+    name: snap_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      member_is_elderly_or_disabled
+      and (snap_member_eligible or snap_member_income_counted_in_entirety)
+
+  # The higher savings limit and the exemption from the gross income limit need an
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)).
+  - pattern: derived_formula
+    name: snap_eligible_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and snap_member_is_elderly_or_disabled
+
+  # A household whose members all get cash aid or SSI has no income limit and no
+  # savings limit. The status that comes with Alabama's TANF services lifts only
+  # the savings limit (POE 210 B; 210 isn't encoded, so status and bars are read
+  # from 7 CFR 273.2(j)(2)). Residence applies to all (273.3).
+  # After a loss of eligibility through lottery or gambling winnings the status
+  # doesn't help that household until it has qualified again under the ordinary
+  # limits (273.11(r)).
+  # No rule on file says this for Alabama, so the caller states it.
+  # A household that is out as a whole gets nothing on either way in, whatever the
+  # reason: also one that a win put out and that hasn't applied again.
+  - pattern: derived_formula
     name: snap_eligible
     effective_from: '2026-01-01'
     entity: Household
+    dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    relation: member_of_household
-    condition: snap_member_eligible
+    formula: |-
+      count_where(member_of_household, snap_member_eligible) > 0
+      and snap_household_state_resident
+      and not entire_household_disqualified_from_receiving_snap_benefits
+      and not entire_household_disqualified_for_workfare_noncompliance
+      and (
+        (
+          snap_regular_categorical_pa_or_ssi_status
+          and not snap_regular_categorical_disqualification_applies
+          and not household_must_requalify_after_losing_eligibility_through_winnings
+        )
+        or (
+          snap_standard_net_income_eligible
+          and (
+            (
+              count_where(member_of_household, snap_eligible_member_is_elderly_or_disabled) > 0
+              and (
+                (snap_regular_categorically_eligible and not household_must_requalify_after_losing_eligibility_through_winnings)
+                or snap_financial_resources_within_limit
+              )
+            )
+            or (
+              snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
+              and (
+                (snap_regular_categorically_eligible and not household_must_requalify_after_losing_eligibility_through_winnings)
+                or snap_countable_financial_resources <= snap_asset_limit_other_households
+              )
+            )
+          )
+        )
+      )
 
   - pattern: all_of
     name: household_contains_elderly_or_disabled_member
@@ -151,17 +241,6 @@ transformations:
     source: axiom-programs/us-al/snap/fy-2026 income-standard input alias
     conditions:
       - snap_standard_gross_income_eligible
-
-  - pattern: any_of
-    name: snap_income_eligible
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Judgment
-    period: Month
-    source: axiom-programs/us-al/snap/fy-2026 income-standard composition
-    conditions:
-      - household_meets_snap_income_eligibility_standards
-      - snap_standard_income_eligible
 
   - pattern: sum_terms
     name: snap_countable_earned_income

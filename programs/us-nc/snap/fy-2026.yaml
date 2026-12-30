@@ -1,4 +1,8 @@
 # US-NC SNAP -- FY 2026 probe generated from signed eligibility/income manifests
+#
+# For a household that has an application in hand or is certified, and for a full
+# month. In the month of an application made after the 1st only a part is due, and
+# the program doesn't work it out (rulespec-us#2871).
 
 program: us-nc/snap
 period: 2026-01
@@ -7,11 +11,12 @@ outputs:
   - snap_eligible
   - snap_benefit
 
-auto_gate_outputs:
+acknowledged_incomplete:
   - snap_eligible
 
 scope:
   federal:
+    - regulations/7-cfr/273/2/j
     - regulations/7-cfr/273/3
     - regulations/7-cfr/273/4
     - regulations/7-cfr/273/5
@@ -20,6 +25,7 @@ scope:
     - regulations/7-cfr/273/8
     - regulations/7-cfr/273/9
     - regulations/7-cfr/273/10
+    - regulations/7-cfr/273/11/c
     - statutes/7/2012/j
     - statutes/7/2014/a
     - statutes/7/2014/d
@@ -28,6 +34,13 @@ scope:
     - statutes/7/2014/g
     - statutes/7/2017/a
     - regulations/7-cfr/273/24
+    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
+    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
+    - policies/usda/fns/snap-fy2027-cola/page-3
+    - policies/usda/fns/snap-fy2027-cola/page-4
+    - policies/usda/fns/snap-fy2027-cola/page-5
+    - policies/usda/fns/snap-fy2027-cola/page-6
+    - policies/usda/fns/snap-fy2027-cola/page-7
 
   state:
     - policies/dhhs/fns/fns-200-eligibility-requirements-overview/page-1
@@ -269,27 +282,157 @@ scope:
     - policies/dhhs/fns/fns-600-simplified-nutritional-assistance-program-snap/page-9
 
 transformations:
-  - pattern: all_of
+  # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
+  # members, because their income and savings count. They don't make the household
+  # eligible.
+  # Nor does a person who already takes part elsewhere this month: in another
+  # household, or with the same one in another county, project area or State
+  # (273.3(a)). No rule on file says this about a person, so the caller states it:
+  # "no" for a shelter resident whom 273.3(a) exempts.
+  - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
     entity: Person
     dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    conditions:
-      - snap_member_citizenship_or_alien_status_eligible
-      - snap_member_ssn_requirement_eligible
-      - snap_member_work_requirement_eligible
-      - snap_member_student_eligible
+    formula: |-
+      snap_member_citizenship_or_alien_status_eligible
+      and snap_member_ssn_requirement_eligible
+      and snap_member_work_requirement_eligible
+      and snap_member_student_eligible
+      and not snap_member_income_counted_in_entirety
+      and not member_already_participates_in_snap_elsewhere_this_month
 
-  - pattern: any_related
+  # 7 USC 2012(j) counts every elderly or disabled person in the list of members, by
+  # this fact. A person who may not take part is no member (7 CFR 273.1(b)(7)): their
+  # age doesn't lift the cap on the shelter deduction (273.9(d)(6)(ii)). A person
+  # disqualified under 273.11(c)(1) keeps the household's deductions as they were.
+  - pattern: derived_formula
+    name: snap_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      member_is_elderly_or_disabled
+      and (snap_member_eligible or snap_member_income_counted_in_entirety)
+
+  # The higher savings limit and the exemption from the gross income limit need an
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)).
+  - pattern: derived_formula
+    name: snap_eligible_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and snap_member_is_elderly_or_disabled
+
+  # Only a member of the FNS unit can bring the status of a Work First service (FNS
+  # 220.02 B), and a person who may not take part is in no unit (210.05).
+  - pattern: derived_formula
+    name: fns_unit_member_authorized_for_work_first_employment_services
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and (
+        individual_authorized_for_work_first_employment_services_working_low_income_families
+        or individual_authorized_for_work_first_employment_services_non_custodial_parents
+      )
+
+  # FNS 220 pages 4 and 5 ask about the same service, once for each person and once
+  # for the unit. The persons' facts answer both.
+  - pattern: derived_formula
+    name: at_least_one_member_authorized_for_work_first_employment_services
+    effective_from: '2026-01-01'
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: axiom-programs/us-nc/snap/fy-2026 categorical service input alias
+    formula: count_where(member_of_household, fns_unit_member_authorized_for_work_first_employment_services) > 0
+
+  # Status (FNS 220.02): gross income up to 200 percent of poverty (page 5; the
+  # State's application carries the notice of TANF services), all members on cash
+  # aid or SSI, or a member with a Work First service (page 1, not encoded) or with
+  # one whose authorization can be reasonably anticipated (220.06 A 8, page 5).
+  # Bars: 7 CFR 273.2(j)(2)(vii), and FNS 390 page 26: a household that lost its
+  # eligibility through winnings applies again without the status, unless a member
+  # has moved out since.
+  - pattern: derived_formula
+    name: household_is_categorically_eligible
+    effective_from: '2026-01-01'
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      (
+        categorically_eligible_due_to_income_limit
+        or snap_regular_categorical_pa_or_ssi_status
+        or at_least_one_member_authorized_for_work_first_employment_services
+        or pending_work_first_employment_services_categorical_eligibility
+      )
+      and not snap_regular_categorical_disqualification_applies
+      and (
+        normal_fns_rules_available_after_lottery_unit_member_moves_out
+        or not categorical_eligibility_rules_barred_on_reapplication_after_lottery_loss
+      )
+
+  # FNS 220.07 (page 7) ends the case of a household with the status that is due
+  # nothing. One and two people have a minimum benefit (7 CFR 273.10(e)(2)).
+  - pattern: derived_formula
+    name: household_suspends_due_to_ineligibility_for_payment
+    effective_from: '2026-01-01'
+    entity: Household
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_calculated_monthly_allotment_before_minimums <= 0
+      and household_size > snap_minimum_benefit_household_size_limit
+
+  # A household with categorical status has no income limit and no savings limit
+  # (7 CFR 273.2(j)(2)(xi)). Everybody else has both (273.8, 273.9). Residence
+  # applies to all (273.3).
+  # A household that is out as a whole gets nothing on either way in, whatever the
+  # reason: also one that a win put out and that hasn't applied again.
+  - pattern: derived_formula
     name: snap_eligible
     effective_from: '2026-01-01'
     entity: Household
+    dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    relation: member_of_household
-    condition: snap_member_eligible
+    formula: |-
+      count_where(member_of_household, snap_member_eligible) > 0
+      and snap_household_state_resident
+      and not entire_household_disqualified_from_receiving_snap_benefits
+      and not entire_household_disqualified_for_workfare_noncompliance
+      and not categorically_eligible_suspended_case_terminated_for_payment_ineligibility
+      and (
+        household_is_categorically_eligible
+        or (
+          snap_standard_net_income_eligible
+          and (
+            (
+              count_where(member_of_household, snap_eligible_member_is_elderly_or_disabled) > 0
+              and snap_financial_resources_within_limit
+            )
+            or (
+              snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
+              and snap_countable_financial_resources <= snap_asset_limit_other_households
+            )
+          )
+        )
+      )
 
   - pattern: sum_terms
     name: household_gross_income
@@ -300,7 +443,8 @@ transformations:
     unit: USD
     source: axiom-programs/us-nc/snap/fy-2026 categorical income input alias
     terms:
-      - snap_gross_monthly_income
+      # after the income exclusions (7 CFR 273.10(e)(1)(i)(A), FNS 350.01)
+      - snap_total_gross_income
 
   - pattern: sum_terms
     name: maximum_allowable_gross_income_limit
@@ -313,39 +457,6 @@ transformations:
     terms:
       - snap_net_income_limit_100_percent_fpl_48_states_dc
 
-  - pattern: any_of
-    name: snap_income_eligible
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Judgment
-    period: Month
-    source: axiom-programs/us-nc/snap/fy-2026 categorical income composition
-    conditions:
-      - categorically_eligible_due_to_income_limit
-      - snap_standard_income_eligible
-
-  - pattern: sum_terms
-    name: snap_countable_earned_income
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Money
-    period: Month
-    unit: USD
-    source: axiom-programs/us-nc/snap/fy-2026 income composition
-    terms:
-      - snap_gross_monthly_earned_income
-
-  - pattern: sum_terms
-    name: snap_countable_unearned_income
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Money
-    period: Month
-    unit: USD
-    source: axiom-programs/us-nc/snap/fy-2026 income composition
-    terms:
-      - snap_total_monthly_unearned_income
-
   - pattern: sum_terms
     name: snap_gross_monthly_income
     effective_from: '2026-01-01'
@@ -355,20 +466,8 @@ transformations:
     unit: USD
     source: axiom-programs/us-nc/snap/fy-2026 income composition
     terms:
-      - snap_countable_earned_income
-      - snap_countable_unearned_income
-
-  - pattern: sum_terms
-    name: snap_monthly_household_income
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Money
-    period: Month
-    unit: USD
-    source: axiom-programs/us-nc/snap/fy-2026 income composition
-    terms:
-      - snap_countable_earned_income
-      - snap_countable_unearned_income
+      - snap_gross_monthly_earned_income
+      - snap_total_monthly_unearned_income
 
   - pattern: sum_terms
     name: snap_total_allowable_shelter_expenses
@@ -380,17 +479,6 @@ transformations:
     source: axiom-programs/us-nc/snap/fy-2026 shelter-cost composition
     terms:
       - household_shelter_costs_incurred
-
-  - pattern: sum_terms
-    name: snap_excess_shelter_deduction
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Money
-    period: Month
-    unit: USD
-    source: axiom-programs/us-nc/snap/fy-2026 shelter deduction composition
-    terms:
-      - snap_excess_shelter_deduction_for_net_income
 
   - pattern: conditional_value
     name: snap_benefit

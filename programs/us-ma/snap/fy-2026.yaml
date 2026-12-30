@@ -4,6 +4,10 @@
 # executable benefit formula; encoded MA 106 CMR 364 slices are included so the
 # program can grow state-specific eligibility, income, deduction, proration, and
 # issuance-table behavior as those surfaces become executable.
+#
+# For a household that has an application in hand or is certified, and for a full
+# month. In the month of an application made after the 1st only a part is due, and
+# the program doesn't work it out (rulespec-us#2871).
 
 program: us-ma/snap
 period: 2026-01
@@ -12,11 +16,12 @@ outputs:
   - snap_eligible
   - snap_benefit
 
-auto_gate_outputs:
+acknowledged_incomplete:
   - snap_eligible
 
 scope:
   federal:
+    - regulations/7-cfr/273/2/j
     - regulations/7-cfr/273/3
     - regulations/7-cfr/273/4
     - regulations/7-cfr/273/5
@@ -25,6 +30,7 @@ scope:
     - regulations/7-cfr/273/8
     - regulations/7-cfr/273/9
     - regulations/7-cfr/273/10
+    - regulations/7-cfr/273/11/c
     - statutes/7/2012/j
     - statutes/7/2014/a
     - statutes/7/2014/d
@@ -33,6 +39,13 @@ scope:
     - statutes/7/2014/g
     - statutes/7/2017/a
     - regulations/7-cfr/273/24
+    # USDA's amounts for fiscal 2027, from October 2026. The build joins them
+    # by date with the fiscal 2026 ones (.axiom/dated-rule-series.json).
+    - policies/usda/fns/snap-fy2027-cola/page-3
+    - policies/usda/fns/snap-fy2027-cola/page-4
+    - policies/usda/fns/snap-fy2027-cola/page-5
+    - policies/usda/fns/snap-fy2027-cola/page-6
+    - policies/usda/fns/snap-fy2027-cola/page-7
 
   state:
     - regulations/106-cmr/364/050/block-1
@@ -173,30 +186,121 @@ scope:
     - regulations/106-cmr/366/570/block-1
     - regulations/106-cmr/366/580/block-1
     - regulations/106-cmr/366/610/block-1
+    # 106 CMR 367 (disqualifications)
+    - regulations/106-cmr/367/800/block-1
     - policies/dta/snap-cola/2025-10-01/standard-utility-allowances/heating-cooling
 
 transformations:
-  - pattern: all_of
+  # A person who is disqualified (7 CFR 273.11(c)(1)) may stand in the list of
+  # members, because their income and savings count. They don't make the household
+  # eligible.
+  # Nor does a person who already takes part elsewhere this month (273.3(a)).
+  # Massachusetts: 106 CMR 362.100, another household or State, with the exemption
+  # for shelter residents.
+  - pattern: derived_formula
     name: snap_member_eligible
     effective_from: '2026-01-01'
     entity: Person
     dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    conditions:
-      - snap_member_citizenship_or_alien_status_eligible
-      - snap_member_ssn_requirement_eligible
-      - snap_member_work_requirement_eligible
-      - snap_member_student_eligible
+    formula: |-
+      snap_member_citizenship_or_alien_status_eligible
+      and snap_member_ssn_requirement_eligible
+      and snap_member_work_requirement_eligible
+      and snap_member_student_eligible
+      and not snap_member_income_counted_in_entirety
+      and individual_meets_dual_participation_restriction
 
-  - pattern: any_related
+  # 7 USC 2012(j) counts every elderly or disabled person in the list of members, by
+  # this fact. A person who may not take part is no member (7 CFR 273.1(b)(7)): their
+  # age doesn't lift the cap on the shelter deduction (273.9(d)(6)(ii)). A person
+  # disqualified under 273.11(c)(1) keeps the household's deductions as they were.
+  - pattern: derived_formula
+    name: snap_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      member_is_elderly_or_disabled
+      and (snap_member_eligible or snap_member_income_counted_in_entirety)
+
+  # The higher savings limit and the exemption from the gross income limit need an
+  # elderly or disabled person who may take part (7 CFR 273.8(b), 273.9(a)).
+  - pattern: derived_formula
+    name: snap_eligible_member_is_elderly_or_disabled
+    effective_from: '2026-01-01'
+    entity: Person
+    dtype: Judgment
+    period: Month
+    source: us:statutes/7/2014
+    formula: |-
+      snap_member_eligible
+      and snap_member_is_elderly_or_disabled
+
+  # A household with categorical status has no income limit and no savings limit
+  # (7 CFR 273.2(j)(2)(xi)). Everybody else has both (273.8, 273.9). Residence
+  # applies to all (273.3).
+  # The status is still a fact that the caller states. 106 CMR 363.110 and 365.180
+  # are on file, but they start from the status: no rule works it out, and none
+  # holds the State's 200 percent amounts (364.976). Its bars come from 7 CFR
+  # 273.2(j)(2)(vii). Of those bars, only its head's work failure takes the status
+  # from a household wholly on EAEDC, the State's own cash aid (273.2(j)(4)(iv) and
+  # (v), 106 CMR 365.180(C)). No rule on file has that either, so the caller states
+  # the aid.
+  # After a loss of eligibility through lottery or gambling winnings the status
+  # doesn't help that household until it has qualified again under the ordinary
+  # limits (273.11(r)).
+  # No rule on file says this for Massachusetts, so the caller states it.
+  # A household that is out as a whole gets nothing on either way in, whatever the
+  # reason: also one that a win put out and that hasn't applied again.
+  # So does the household whose head quits a job while taking part (367.800(E)),
+  # if 362.340 calls it a voluntary quit: not with good cause, and not for a head
+  # whom 362.310(C) exempts, except by (C)(8), the exemption for a job of 30 hours.
+  # The rule on file has none of this, so the caller answers with it in mind. A quit
+  # in the 60 days before the application (362.340(A)(1)) isn't encoded: the caller
+  # states it as a household that is out as a whole.
+  - pattern: derived_formula
     name: snap_eligible
     effective_from: '2026-01-01'
     entity: Household
+    dtype: Judgment
     period: Month
     source: us:statutes/7/2014
-    relation: member_of_household
-    condition: snap_member_eligible
+    formula: |-
+      count_where(member_of_household, snap_member_eligible) > 0
+      and snap_household_state_resident
+      and not entire_household_disqualified_from_receiving_snap_benefits
+      and not entire_household_disqualified_for_workfare_noncompliance
+      and not household_ineligible_due_to_head_voluntary_quit
+      and (
+        (
+          snap_household_is_categorically_eligible
+          and (
+            not snap_regular_categorical_disqualification_applies
+            or (
+              all_members_receive_or_authorized_eaedc_benefits
+              and not household_head_disqualified_for_work_requirement_noncompliance
+            )
+          )
+          and not household_must_requalify_after_losing_eligibility_through_winnings
+        )
+        or (
+          snap_standard_net_income_eligible
+          and (
+            (
+              count_where(member_of_household, snap_eligible_member_is_elderly_or_disabled) > 0
+              and snap_financial_resources_within_limit
+            )
+            or (
+              snap_total_gross_income <= snap_gross_income_limit_130_percent_fpl_48_states_dc
+              and snap_countable_financial_resources <= snap_asset_limit_other_households
+            )
+          )
+        )
+      )
 
   - pattern: all_of
     name: household_is_categorically_eligible
@@ -227,17 +331,6 @@ transformations:
     source: axiom-programs/us-ma/snap/fy-2026 categorical eligibility composition
     conditions:
       - snap_household_is_categorically_eligible
-
-  - pattern: any_of
-    name: snap_income_eligible
-    effective_from: '2026-01-01'
-    entity: Household
-    dtype: Judgment
-    period: Month
-    source: axiom-programs/us-ma/snap/fy-2026 categorical income composition
-    conditions:
-      - snap_household_is_categorically_eligible
-      - snap_standard_income_eligible
 
   - pattern: sum_terms
     name: snap_countable_earned_income
