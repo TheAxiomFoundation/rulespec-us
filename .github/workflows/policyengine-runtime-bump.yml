@@ -1,0 +1,155 @@
+name: PolicyEngine runtime bump
+
+# Proposes a reviewed bump of .axiom/policyengine-runtime.toml (the
+# policyengine-us commit axiom-encode admits for `--oracle policyengine`).
+# Weekly, it resolves the newest policyengine-us release, provisions the
+# current and the candidate runtime as sealed, root-owned closures, runs the
+# encoder's PolicyEngine oracle on every comparable output with each, and opens
+# a draft pull request whose body lists every output whose PolicyEngine value
+# or verdict differs (tools/policyengine_runtime_bump.py). Nothing merges
+# automatically. It uses only the repository token.
+#
+# Blocked until axiom-encode ships a verification-only oracle run
+# (`axiom-encode oracle-run`, schema axiom-encode/policyengine-oracle-run/v1):
+# `validate --oracle policyengine` needs an attached signing broker, which a
+# hosted runner does not have. The "Require the oracle-run command" step fails
+# the run with that message until the pinned encoder has it; no PR is opened.
+#
+# A pull request opened with GITHUB_TOKEN does not start other workflows; a
+# person re-runs the required checks (close and reopen) before review.
+
+on:
+  schedule:
+    - cron: "23 9 * * 2" # Tuesday 09:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policyengine-runtime-bump
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      PIN: .axiom/policyengine-runtime.toml
+      RUNTIMES: /opt/axiom-pe
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: rulespec-us
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+
+      - name: Resolve the candidate release
+        id: candidate
+        working-directory: rulespec-us
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/policyengine_runtime_bump.py resolve --github-token "$GH_TOKEN" > "$RUNNER_TEMP/candidate.json"
+          current=$(python -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["policyengine_runtime"]["git_commit"])' "$PIN")
+          candidate=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["git_commit"])' "$RUNNER_TEMP/candidate.json")
+          version=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["policyengine_us"])' "$RUNNER_TEMP/candidate.json")
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          branch="automation/policyengine-runtime-$version"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$candidate" ] || git ls-remote --exit-code --heads "https://github.com/${GITHUB_REPOSITORY}.git" "$branch" >/dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install the pinned encoder
+        if: steps.candidate.outputs.skip == 'false'
+        run: |
+          ref=$(python -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["workflow_toolchain"]["axiom_encode_ref"])' rulespec-us/.axiom/workflow-toolchain.toml)
+          python -m pip install --quiet uv==0.9.5
+          uv venv "$RUNNER_TEMP/encoder" --python 3.13
+          uv pip install --python "$RUNNER_TEMP/encoder/bin/python" "axiom-encode @ git+https://github.com/TheAxiomFoundation/axiom-encode@$ref"
+          echo "$RUNNER_TEMP/encoder/bin" >> "$GITHUB_PATH"
+
+      - name: Require the oracle-run command
+        if: steps.candidate.outputs.skip == 'false'
+        run: |
+          if ! axiom-encode oracle-run --help >/dev/null 2>&1; then
+            echo "::error::The pinned axiom-encode has no verification-only 'oracle-run' command; no comparison can run without a signing broker. Not proposing ${{ steps.candidate.outputs.version }}."
+            exit 1
+          fi
+
+      - name: Provision both runtimes (sealed, root-owned)
+        if: steps.candidate.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          provision() {
+            local name=$1 commit=$2 stage
+            stage="$RUNNER_TEMP/stage-$name/policyengine-us"
+            git init -q "$stage"
+            git -C "$stage" fetch -q --depth=1 https://github.com/PolicyEngine/policyengine-us.git "$commit"
+            git -C "$stage" -c advice.detachedHead=false checkout -q --detach "$commit"
+            uv python install 3.13
+            cp -RL "$(dirname "$(dirname "$(uv python find --managed-python 3.13)")")" "$stage/.venv"
+            uv export --project "$stage" --frozen --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/req-$name.txt"
+            uv pip install --python "$stage/.venv/bin/python" --break-system-packages --require-hashes --no-deps -r "$RUNNER_TEMP/req-$name.txt"
+            version=$(python -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$stage/pyproject.toml")
+            uv pip install --python "$stage/.venv/bin/python" --break-system-packages --no-deps "policyengine-us==$version"
+            if find "$stage/.venv" \( -name '*.pth' -o -name pyvenv.cfg -o -name 'sitecustomize*' -o -name 'usercustomize*' -o -type l \) | grep -q .; then
+              echo "::error::$name runtime has a forbidden startup component or symlink"; exit 1
+            fi
+            sudo mkdir -p "$RUNTIMES/$name"
+            sudo mv "$stage" "$RUNTIMES/$name/policyengine-us"
+          }
+          provision current "${{ steps.candidate.outputs.current }}"
+          provision candidate "${{ steps.candidate.outputs.candidate }}"
+          sudo chown -R root:root "$RUNTIMES"
+          sudo chmod -R go-w,ug-s,-t "$RUNTIMES"
+
+      - name: Run the oracle on every comparable output with each runtime
+        if: steps.candidate.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          cp -R rulespec-us "$RUNNER_TEMP/candidate-checkout"
+          mkdir -p "$RUNNER_TEMP/cand" && mv "$RUNNER_TEMP/candidate-checkout" "$RUNNER_TEMP/cand/rulespec-us"
+          python rulespec-us/tools/policyengine_runtime_bump.py pin "$RUNNER_TEMP/candidate.json" "$RUNNER_TEMP/cand/rulespec-us/$PIN"
+          git -C "$RUNNER_TEMP/cand/rulespec-us" -c user.name=bump -c user.email=bump@localhost commit -q -am "candidate pin"
+          axiom-encode oracle-run --root "$PWD/rulespec-us" --policyengine-runtime-root "$RUNTIMES/current/policyengine-us" --json > "$RUNNER_TEMP/current-run.json"
+          axiom-encode oracle-run --root "$RUNNER_TEMP/cand/rulespec-us" --policyengine-runtime-root "$RUNTIMES/candidate/policyengine-us" --json > "$RUNNER_TEMP/candidate-run.json"
+          python rulespec-us/tools/policyengine_runtime_bump.py report "$RUNNER_TEMP/current-run.json" "$RUNNER_TEMP/candidate-run.json" --body "$RUNNER_TEMP/body.md"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && steps.candidate.outputs.skip == 'false'
+        with:
+          name: policyengine-runtime-bump
+          path: |
+            ${{ runner.temp }}/candidate.json
+            ${{ runner.temp }}/current-run.json
+            ${{ runner.temp }}/candidate-run.json
+            ${{ runner.temp }}/body.md
+          if-no-files-found: ignore
+
+      - name: Open the draft pull request
+        if: steps.candidate.outputs.skip == 'false'
+        working-directory: rulespec-us
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.candidate.outputs.branch }}
+          VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/policyengine_runtime_bump.py pin "$RUNNER_TEMP/candidate.json" "$PIN"
+          git switch -c "$BRANCH"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Move the PolicyEngine runtime pin to policyengine-us $VERSION" -- "$PIN"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          gh pr create --draft --base main --head "$BRANCH" \
+            --title "Move the PolicyEngine runtime pin to policyengine-us $VERSION" \
+            --body-file "$RUNNER_TEMP/body.md"
