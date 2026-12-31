@@ -17,6 +17,14 @@ into runnable programs.
 - `tests/`: repository-wide validation — layout, companion-test pairing,
   RuleSpec shape, derived-rule coverage, and program-spec scope auditing —
   plus `generate_reverse_index.py`, which builds the provision→rules index.
+- `.axiom/open-sections/` holds [lists of SNAP paragraphs](tools/README.md#a-section-in-several-files).
+  Treat a section as open until its list has `closed.report` and the section
+  and everything it reads are finished. Read `lines[].file` relative to the
+  section folder with a `.yaml` suffix, treat `old: true` as unfinished,
+  and reserve `replaces` module names for existing readers.
+  Until closure, programs for people can keep reading files they read on
+  main today. They cannot start reading a section file or anything that
+  reads it. Tests-only programs may read finished files.
 - `.axiom/toolchain.toml`: signed corpus-release and validation-waiver binding.
 - `.axiom/workflow-toolchain.toml`: immutable validation, generation,
   artifact-publication, and legacy staleness-scan checkout identities (full
