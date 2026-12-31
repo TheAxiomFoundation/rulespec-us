@@ -1328,7 +1328,12 @@ def test_a_page_that_no_closed_section_reads_stays_as_it_is(tree):
 
 
 @pytest.mark.parametrize(
-    "text", ["[]", "{", "null", "1", '{"applied_files": null}', '{"applied_files": {"path": "x"}}', "[" * 100_000 + "]" * 100_000]
+    "text",
+    [
+        "[]", "{", "null", "1", '{"applied_files": null}', '{"applied_files": {"path": "x"}}',
+        # pytest puts the id into the environment, where Linux allows 128 KiB for one value.
+        pytest.param("[" * 100_000 + "]" * 100_000, id="too deep to read"),
+    ],
 )
 def test_a_broken_manifest_signs_nothing(tmp_path, capsys, tree, text):
     tree = changed(tree, (A,))
