@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import random
+import re
+import subprocess
 from itertools import pairwise
 from types import SimpleNamespace
 
@@ -62,10 +64,10 @@ def listed(folder: str, *lines: dict, replaces=(), stored=None) -> str:
     return tool.written(folder, {**head, "lines": list(lines)})
 
 
-def program(*scope: str) -> str:
+def program(*scope: str, name: str = "us-ca/snap") -> str:
     federal = [name.split(":")[1] for name in scope if name.startswith("us:")]
     state = [name.split(":")[1] for name in scope if name.startswith("us-ca:")]
-    return yaml.safe_dump({"program": "us-ca/snap", "scope": {"federal": federal, "state": state}})
+    return yaml.safe_dump({"program": name, "scope": {"federal": federal, "state": state}})
 
 
 LINES = (
@@ -161,7 +163,87 @@ def test_a_closed_section_that_stands_on_an_open_one_is_refused(tree) -> None:
 def test_close_refuses_an_import_that_another_list_replaces(tree):
     before = changed(whole(tree), (D, OLD))
     after = changed(before, OTHER_LIST=close(before, OTHER))
-    assert tool.findings(before, after) == [f"{OTHER_LIST}: {D} -> {OLD} reads a file that {LIST} replaces"]
+    assert tool.findings(before, after) == [f"{OTHER_LIST}: {D} -> {OLD}: only its existing programs on main may read this file, and {LIST} replaces it"]
+
+
+@pytest.mark.parametrize("first, second", [(9, 10), (10, 9), (7, 24), (24, 7)])
+def test_sections_that_read_each_other_close_one_at_a_time(tree, tmp_path, first, second):
+    folders = [f"{tool.PART_273}/{number}" for number in (first, second)]
+    old = list(map(tool.target_of, folders))
+    a, b = (f"{name}/a" for name in old)
+    main = changed(Files({PINS: tree[PINS], SPEC: program(*old)}), (a, PAGE), (b, a))
+    main.put(PAGE, {**rule_file(b), "extends": b})
+    for folder, name in zip(folders, old):
+        main.put(name, rule_file(name))
+        main[f"{tool.LISTS}/{folder}.yaml"] = listed(folder, LINES[0], replaces=[name])
+    write_tree(main, tmp_path)
+    for folder in folders:
+        assert tool.main(["--root", str(tmp_path), "close", folder, "--report", "rulespec-us#1"]) == 0
+        path = f"{tool.LISTS}/{folder}.yaml"
+        after = Files({**main, path: (tmp_path / path).read_text()})
+        assert after[path] == close(main, folder)
+        assert tool.findings(main, after) == []
+        main = after
+    assert not refused(changed(main, SPEC=program(a)))
+
+
+@pytest.mark.parametrize("problem, reason", [
+    ("missing", "e.yaml"), ("old", "e.yaml"), ("open", "line e is still open"),
+    ("sibling", "no rule file"), ("replaced", f"{LIST} replaces"), ("unsigned", "isn't signed"),
+])
+def test_close_follows_a_page_to_the_whole_other_list(tree, tmp_path, problem, reason):
+    e = f"{tool.target_of(OTHER)}/e"
+    line = {"row": "e", "file": "e"}
+    if problem == "old":
+        line["old"] = True
+    if problem == "open":
+        line = {"row": "e", "open": "Who counts?"}
+    other = listed(OTHER, {"row": "d", "file": "d"}, line)
+    main = changed(whole(tree), (A, PAGE), (D, A), OTHER_LIST=other, SPEC=None)
+    main.put(PAGE, {**rule_file(PAGE), "extends": D})
+    route = f"{A} -> {PAGE} -> {D}"
+    if problem not in ("open", "missing", "old"):
+        route += f" -> {e}"
+        if problem in ("sibling", "replaced"):
+            target = OLD if problem == "replaced" else "us:statutes/7/2014/z"
+            main.put(e, rule_file(e, target))
+            route += f" -> {target}"
+        else:
+            main.put(e, rule_file(e), signed=False)
+    write_tree(main, tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        tool.main(["--root", str(tmp_path), "close", SECTION, "--report", "review"])
+    assert (tmp_path / LIST).read_text() == main[LIST]
+    assert reason in str(stopped.value) and route in str(stopped.value)
+    assert any(reason in item and route in item for item in tool.findings(main, changed(main, LIST=close(main))))
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_close_names_a_file_of_its_own_list_that_is_not_there(tree, old):
+    main = changed(tree, (B, PAGE), (PAGE, A), (C,), SPEC=None)
+    if old:
+        main.put(A, rule_file(A))
+        main[LIST] = listed(SECTION, {**LINES[0], "old": True}, *LINES[1:], replaces=[OLD])
+    assert tool.findings(main, changed(main, LIST=close(main))) == [f"{LIST}: {years.module_path(A)} isn't there yet"]
+
+
+@pytest.mark.parametrize("target", [tool.target_of(OTHER), D, f"{TWO}/extra", MIX])
+def test_close_refuses_an_unlisted_part(tree, target):
+    main = changed(whole(tree), (A, PAGE), (PAGE, target), (target,), OTHER_LIST=None, SPEC=None)
+    if target == MIX:
+        main.put(MIX, rule_file(D))
+    (reason,) = tool.findings(main, changed(main, LIST=close(main)))
+    assert f"{A} -> {PAGE} -> {target}" in reason
+    words = {MIX: "cites only", f"{TWO}/extra": f"{LIST} doesn't name it"}
+    assert words.get(target, "no list names it") in reason
+
+
+def test_close_reports_the_open_line_and_the_unsigned_file_together(tree):
+    text = listed(SECTION, *LINES, {"row": "e", "open": "Who counts?"}, replaces=[OLD])
+    main = changed(whole(tree), LIST=text, MANIFEST=None)
+    found = tool.findings(main, changed(main, LIST=close(main)))
+    assert f"{LIST}: line e is still open" in found
+    assert any(f"{A} isn't signed" in reason for reason in found)
 
 
 @pytest.mark.parametrize("closed", [False, True])
@@ -184,7 +266,8 @@ def test_another_way_to_write_a_name_is_no_way_in(tree, name) -> None:
     hidden = {f"{SECTION}/b.test.yaml": tree["us/policies/mix.yaml"], "us-ca/policies/link.yaml": "../../x.yaml"}
     new = Files({**tree, **hidden})
     reasons = refused(changed(new, (PAGE, name)))
-    assert (f"{LIST} isn't closed" if name == f"{B}#x" else "no rule file has this name") in reasons[0]
+    words = {f"{B}#x": f"{LIST} isn't closed", "us-ca:policies/link": "us-ca/policies/link.yaml holds no rules"}
+    assert words.get(name, "no rule file has this name") in reasons[0]
 
 
 @pytest.mark.parametrize("name, reason", [
@@ -515,6 +598,17 @@ def test_no_key_stands_twice_in_a_list(tree) -> None:
             tool.parse(LIST, tree[LIST].replace(old, new))
 
 
+def test_a_stored_paragraph_cannot_stand_twice():
+    with pytest.raises(tool.ListError, match=rf"^{LIST}: .*paragraph.*twice"):
+        listed(SECTION, *LINES, stored=["a", "a", "b"])
+
+
+@pytest.mark.parametrize("name", [123, None, [], f"{SECTION}/j.yaml", f"{OLD}.yaml", f"{OLD}#x"])
+def test_replaces_needs_a_module_name(name):
+    with pytest.raises(tool.ListError, match=rf"^{LIST}: .*replaces"):
+        listed(SECTION, *LINES, replaces=[name])
+
+
 @pytest.mark.parametrize("name", [PAGE, MIX, D])
 def test_replaces_names_only_files_of_this_section(name):
     with pytest.raises(tool.ListError, match=f"{LIST}: replaces can name only files of {SECTION}, not {name}"):
@@ -587,7 +681,10 @@ def test_closed_list_changes_with_its_signed_file(shut):
     new.pop(f"{years.MANIFESTS}/{SECTION}/c/2.json")
     assert "isn't signed" in tool.findings(shut, new)[0]
     data["lines"][-1] = {"row": "c/2", "open": "Who counts?"}
-    assert "still open" in tool.findings(shut, changed(shut, LIST=tool.written(SECTION, data)))[0]
+    opened = changed(shut, LIST=tool.written(SECTION, data))
+    assert "still open" in tool.findings(shut, opened)[0]
+    (reason,) = refused(opened)
+    assert f"{LIST} isn't whole any more (line c/2 is still open)" in reason
 
 
 def test_new_paragraph_joins_the_whole_section(shut):
@@ -661,7 +758,16 @@ def test_the_build_uses_the_release_directory(tree, tmp_path, monkeypatch):
 def test_scope_keys_alongside_a_valid_root(tree, key):
     spec = yaml.safe_load(program(PAGE))
     spec["scope"][key] = ["policies/mix"]
-    with pytest.raises(tool.ListError, match=key):
+    with pytest.raises(tool.ListError, match=rf"^{SPEC}: .*{key}"):
+        refused(changed(tree, SPEC=yaml.safe_dump(spec)))
+
+
+@pytest.mark.parametrize("scope", ["state", "federal"])
+@pytest.mark.parametrize("items", [None, 1, "policies/page", {}, [None]])
+def test_scope_needs_lists_of_names(tree, scope, items):
+    spec = yaml.safe_load(program(PAGE, MIX))
+    spec["scope"][scope] = items
+    with pytest.raises(tool.ListError, match=rf"^{SPEC}: .*{scope}.*list"):
         refused(changed(tree, SPEC=yaml.safe_dump(spec)))
 
 
@@ -676,6 +782,7 @@ def test_accepted_keys_and_composer_whitespace(tree):
 
 
 def test_program_discovery_matches_the_build(tree, tmp_path):
+    tree["programs/README.md"] = "Programs for each year."
     tree["programs/a.test.yaml"] = "tests: []"
     tree["programs/us/other.yaml"] = program(PAGE).replace("us-ca/snap", "us/other")
     for path in tree.under("programs"):
@@ -717,6 +824,21 @@ def test_a_test_can_read_open_files_but_never_beside_their_predecessors(tree):
         new = changed(files, (PAGE, B, OLD))
         reasons = tool.findings(files, new)
         assert any(BENCH_SPEC in r and f"{PAGE} -> {B}" in r and f"{PAGE} -> {OLD}" in r for r in reasons)
+
+
+@pytest.mark.parametrize("problem", ["isn't signed", "doesn't cite", "leaves a part"])
+def test_a_test_reads_only_finished_files_on_an_open_list(tree, problem):
+    main = changed(tree, (PAGE, A), (A,), SPEC=program(MIX))
+    main[BENCH_SPEC] = MARK + program(PAGE)
+    assert tool.findings(main, main) == []
+    draft = rule_file(B if problem == "doesn't cite" else A)
+    if problem == "leaves a part":
+        draft["module"]["deferred_outputs"] = [{"output": "rule_x"}]
+    main.put(A, draft)
+    if problem == "isn't signed":
+        del main[MANIFEST]
+    (reason,) = tool.refusals(main, tool.read_lists(main), bench=True)[BENCH_SPEC]
+    assert BENCH_SPEC in reason and problem in reason and f"{PAGE} -> {A}" in reason
 
 
 def test_the_script_of_the_base_judges_a_change(repo, tree) -> None:  # noqa: F811
@@ -937,7 +1059,7 @@ def test_all_files_match_before_the_first_row_is_parsed(tmp_path):
 def test_before_a_list_lands_no_part_or_new_reader_can_land(folder):
     name = tool.target_of(folder) + "/new"
     new_state = "programs/us-or/snap/fy-2027.yaml"
-    before = Files({new_state: program(MIX)})
+    before = Files({new_state: program(MIX, name="us-or/snap")})
     before.put(MIX, rule_file(MIX))
     for target in (name, tool.target_of(folder)):
         new = changed(before, (target,))
@@ -945,7 +1067,7 @@ def test_before_a_list_lands_no_part_or_new_reader_can_land(folder):
         indirect = changed(new, (MIX, target))
         assert f"{MIX} -> {target}" in refused(indirect)[0]
         assert "only its existing programs" in tool.findings(new, indirect)[0]
-        assert "only its existing programs" in refused(Files({**new, new_state: program(target)}))[0]
+        assert "only its existing programs" in refused(Files({**new, new_state: program(target, name="us-or/snap")}))[0]
 
 
 @pytest.mark.parametrize("part,state", [("2/j", "ca"), ("9/d/6/iii", "ma"), ("7", "ny")])
@@ -955,14 +1077,14 @@ def test_existing_program_file_pairs_across_years_and_lists(part, state):
     path, target = f"{tool.LISTS}/{folder}.yaml", tool.target_of(f"{tool.PART_273}/{part}")
     spec = f"programs/us-{state}/snap/fy-2027.yaml"
     new = "programs/us-or/snap/fy-2027.yaml"
-    main = changed(Files({spec: program(MIX)}), (MIX, target), (target,))
+    main = changed(Files({spec: program(MIX, name=f"us-{state}/snap")}), (MIX, target), (target,))
     predecessor = listed(folder, {"row": "a", "file": "a"}, replaces=[target])
     for text in (None, predecessor, close(Files({path: predecessor}), folder)):
         head = Files(main)
         if text:
             head[path] = text
         assert not refused(head)
-        head[new] = program(target)
+        head[new] = program(target, name="us-or/snap")
         assert list(tool.refusals(head, tool.read_lists(head))) == [new]
 
 
@@ -974,7 +1096,7 @@ def test_existing_readers_keep_the_old_file_only_under_replaces(tree, number, ro
         with pytest.raises(tool.ListError, match=rf"{target} .*only under replaces, never on a line.*j/1.yaml"):
             listed(folder, {"row": row, "file": row, **extra})
     text = listed(folder, {"row": row, "file": f"{row}/1", "why": "Split."}, replaces=[target])
-    specs = {f"programs/us-{s}/snap/fy-2027.yaml": program(target) for s in states.split()}
+    specs = {f"programs/us-{s}/snap/fy-2027.yaml": program(target, name=f"us-{s}/snap") for s in states.split()}
     before = changed(Files({PINS: tree[PINS], **specs}), (target,))
     main = Files({**before, path: text})
     assert tool.findings(before, main) == []
@@ -982,11 +1104,11 @@ def test_existing_readers_keep_the_old_file_only_under_replaces(tree, number, ro
     landed = changed(main, (new,))
     assert tool.findings(main, landed) == []
     reader = next(iter(specs))
-    switched = Files({**landed, reader: program(new)})
+    switched = Files({**landed, reader: program(new, name=reader.split("/", 1)[1].rsplit("/", 1)[0])})
     assert f"{path} isn't closed" in refused(switched)[0]
     shut = Files({**landed, path: close(landed, folder)})
     assert tool.findings(landed, shut) == []
-    assert tool.findings(shut, Files({**shut, reader: program(new)})) == []
+    assert tool.findings(shut, Files({**shut, reader: program(new, name=reader.split("/", 1)[1].rsplit("/", 1)[0])})) == []
 
 
 def test_a_state_cannot_give_a_second_program_the_same_read(tree):
@@ -1002,7 +1124,7 @@ def test_existing_readers_can_read_both_predecessors():
     part = f"{whole_file}/{row}"
     text = listed(folder, {"row": row, "file": f"{row}/A"}, replaces=[whole_file, part])
     spec = "programs/us-fl/snap/fy-2027.yaml"
-    main = changed(Files({path: text, spec: program(whole_file, part)}), (whole_file,), (part,), (f"{part}/A",))
+    main = changed(Files({path: text, spec: program(whole_file, part, name="us-fl/snap")}), (whole_file,), (part,), (f"{part}/A",))
     assert not refused(main)
     main[path] = close(main, folder)
     assert not refused(main)
@@ -1053,3 +1175,695 @@ def test_a_finer_list_keeps_rows_under_the_parent(tree):
     assert tool.findings(first, changed(head, OTHER_LIST=head[OTHER_LIST].replace(RELEASE, "next-release"))) == []
     with pytest.raises(tool.ListError, match="paragraphs must be text"):
         tool.parse(OTHER_LIST, head[OTHER_LIST].replace("paragraphs: d d/1", "paragraphs: [d, d/1]"))
+
+
+BROKEN = {
+    "module": {"module": ["x"]},
+    "source": {"module": {"source_verification": ["x"]}},
+    "citation": {"module": {"source_verification": {"corpus_citation_path": ["x"]}}},
+    "citations": {"module": {"source_verification": {"corpus_citation_paths": "x"}}},
+    "deferred, no output": {"module": {"deferred_outputs": [{}]}},
+    "deferred, a mapping": {"module": {"deferred_outputs": {"output": "x"}}},
+    "deferred, a word": {"module": {"deferred_outputs": ["x"]}},
+    "imports, a word": {"imports": "x"},
+    "imports, a number": {"imports": [1]},
+    "extends": {"extends": ["x"]},
+}
+
+
+WRONG = {  # What the sentence says about each of them.
+    "module": "module needs a mapping",
+    "source": "source_verification needs a mapping",
+    "citation": "corpus_citation_path needs one path",
+    "citations": "corpus_citation_paths needs a list of paths",
+    "deferred, no output": "deferred_outputs needs a list, each entry with an output",
+    "deferred, a mapping": "deferred_outputs needs a list",
+    "deferred, a word": "deferred_outputs needs a list, each entry with an output",
+    "imports, a word": "imports needs a list of names",
+    "imports, a number": "imports needs a list of names",
+    "extends": "extends needs one name",
+}
+EMPTY = {  # An empty value of another kind isn't an absent one.
+    "module": ({"module": False}, "module needs a mapping"),
+    "module, a list": ({"module": []}, "module needs a mapping"),
+    "source": ({"module": {"source_verification": []}}, "source_verification needs a mapping"),
+    "deferred": ({"module": {"deferred_outputs": {}}}, "deferred_outputs needs a list"),
+    "deferred, a word": ({"module": {"deferred_outputs": ""}}, "deferred_outputs needs a list"),
+    "imports": ({"imports": {}}, "imports needs a list of names"),
+}
+UNREADABLE = {
+    "bool": "x: !!bool x\n", "int": 'x: !!int ""\n', "float": 'x: !!float ""\n', "tag": "x: !!timestamp x\n", "bracket": "x: {\n", "twice": "x: 1\nx: 2\n", "day": "x: 2026-02-30\n",
+    "code point": 'x: "\\Uffffffff"\n', "sixties": f"x: !!float 1{':1' * 174}\n",
+}
+
+
+def said(tmp_path, capsys, tree) -> str:
+    """What the command answers: findings, or one sentence without a traceback."""
+    for path, text in tree.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "all"]):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+    try:
+        assert tool.main(["--root", str(tmp_path), "check", "HEAD"]) == 0
+    except SystemExit as error:
+        assert "\n" not in str(error)
+        return str(error)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bench", [False, True])
+@pytest.mark.parametrize("kind", BROKEN)
+def test_a_broken_rule_file_gives_one_sentence_with_its_path(tmp_path, capsys, tree, kind, bench):
+    tree = changed(tree, (A,))
+    path = years.module_path(A)
+    tree.put(A, {**yaml.safe_load(tree[path]), **BROKEN[kind]})  # Signed, so that only the form is wrong.
+    spec = f"{tool.BENCH}/us-ca/snap/fy-2026.yaml" if bench else SPEC
+    tree[spec] = program(A) + ("tests_only: true\n" if bench else "")
+    assert f"{path}: {WRONG[kind]}" in said(tmp_path, capsys, tree)
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+def test_the_form_counts_also_where_only_the_module_is_read(tree, kind):
+    path = years.module_path(A)
+    if "imports" in BROKEN[kind] or "extends" in BROKEN[kind]:
+        pytest.skip("not a part of the module")
+    tree[path] = yaml.safe_dump({**rule_file(A), **BROKEN[kind]})
+    with pytest.raises(tool.ListError, match=WRONG[kind]):
+        tool.module_of(tree, path)
+
+
+@pytest.mark.parametrize("kind", EMPTY)
+def test_an_empty_value_of_another_kind_is_not_absent(tmp_path, capsys, tree, kind):
+    fields, words = EMPTY[kind]
+    tree = changed(tree, (A,), SPEC=program(A))
+    tree.put(A, {**rule_file(A), **fields})
+    assert f"{years.module_path(A)}: {words}" in said(tmp_path, capsys, tree)
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+@pytest.mark.parametrize("where", ["list", "program", "test program", "rule file"])
+def test_unreadable_text_gives_one_sentence_with_its_path(tmp_path, capsys, tree, kind, where):
+    if (where, kind) == ("rule file", "twice"):
+        pytest.skip("the loader of rule files takes the last of two keys, here as in the other tools")
+    bench = f"{tool.BENCH}/us-ca/snap/fy-2026.yaml"
+    path = {"list": LIST, "program": SPEC, "test program": bench, "rule file": years.module_path(A)}[where]
+    tree = changed(tree, (A,), SPEC=program(A))
+    tree[path] = UNREADABLE[kind]
+    answer = said(tmp_path, capsys, tree)
+    assert f"{path}: not readable as YAML (" in answer and "Traceback" not in answer
+
+
+@pytest.mark.parametrize("report", [None, "", " ", 42, []])
+def test_a_list_closes_only_with_a_report(tree, tmp_path, report):
+    main = whole(tree)
+    with pytest.raises(tool.ListError, match="closed.report"):
+        data = yaml.safe_load(main[LIST])
+        tool.parse(LIST, yaml.safe_dump({**data, "closed": {"report": report}}))
+    if isinstance(report, str):
+        write_tree(main, tmp_path)
+        with pytest.raises(SystemExit, match="Nothing was written. .*closed.report"):
+            tool.main(["--root", str(tmp_path), "close", SECTION, "--report", report])
+        assert (tmp_path / LIST).read_text() == main[LIST]
+
+
+@pytest.mark.parametrize("field, value", [("release", ["x"]), ("release", " "), ("count", True), ("count", 1.0)])
+def test_the_release_and_the_count_have_their_kind(field, value):
+    data = yaml.safe_load(listed(SECTION, LINES[0]))
+    data["rows"][field] = value
+    with pytest.raises(tool.ListError, match=f"{field} must be"):
+        tool.parse(LIST, yaml.safe_dump(data))
+
+
+def unsigned(files: Files, target: str) -> Files:
+    path = f".axiom/encoding-manifests/{years.module_path(target)[:-5]}.json"
+    assert path in files
+    return Files({name: text for name, text in files.items() if name != path})
+
+
+@pytest.mark.parametrize("page", [PAGE, MIX])
+def test_a_list_does_not_close_on_a_page_that_nobody_signed(tree, page):
+    main = whole(changed(tree, (page,)))
+    main = changed(main, (A, page))
+    assert tool.findings(main, changed(main, LIST=close(main))) == []
+    main = unsigned(main, page)
+    reason = tool.findings(main, changed(main, LIST=close(main)))[0]
+    assert reason.startswith(f"{LIST}: {A} -> {page}: {page} isn't signed")
+
+
+@pytest.mark.parametrize("target", [A, PAGE])
+def test_a_program_reads_a_closed_section_only_while_all_of_it_is_signed(tree, target):
+    main = changed(whole(tree), (A, PAGE), SPEC=program(A))
+    main = changed(main, LIST=close(main))
+    assert refused(main) == []
+    (reason,) = refused(unsigned(main, target))
+    assert f"{SPEC} can't read {target} yet" in reason and "isn't signed" in reason
+
+
+def test_a_page_that_no_closed_section_reads_stays_as_it_is(tree):
+    """Programs read pages from before the signatures. A list says nothing about these."""
+    main = changed(whole(tree), SPEC=program(A, PAGE))
+    main = changed(main, LIST=close(main))
+    assert refused(unsigned(main, PAGE)) == []
+
+
+@pytest.mark.parametrize(
+    "text", ["[]", "{", "null", "1", '{"applied_files": null}', '{"applied_files": {"path": "x"}}', "[" * 100_000 + "]" * 100_000]
+)
+def test_a_broken_manifest_signs_nothing(tmp_path, capsys, tree, text):
+    tree = changed(tree, (A,))
+    tree[MANIFEST] = text
+    tree[f"{tool.BENCH}/us-ca/snap/fy-2026.yaml"] = program(A) + "tests_only: true\n"
+    answer = said(tmp_path, capsys, tree)
+    assert "isn't signed" in answer and years.module_path(A) in answer
+
+
+@pytest.mark.parametrize("name", [None, "", " ", 1, ["us-ca/snap"]])
+@pytest.mark.parametrize("bench", [False, True])
+def test_a_program_needs_a_name(tmp_path, capsys, tree, name, bench):
+    path = f"{tool.BENCH}/us-ca/snap/fy-2026.yaml" if bench else SPEC
+    tree[path] = yaml.safe_dump({"program": name, "scope": {"federal": ["policies/mix"]}} | ({"tests_only": True} if bench else {}))
+    assert f"{path}: program needs a name" in said(tmp_path, capsys, tree)
+
+
+OLD_WHOLE = tool.target_of(OTHER)
+
+
+@pytest.fixture
+def unread(tree) -> Files:
+    """The first section is closed, and no program reads it."""
+    main = changed(whole(tree), (A, PAGE), (OLD_WHOLE,), SPEC=program(MIX, OLD_WHOLE))
+    main = changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE]))
+    main = changed(main, LIST=close(main))
+    assert tool.findings(main, main) == []
+    return main
+
+
+@pytest.mark.parametrize("problem", ["missing", "unsigned", "old file", "open section", "outside the list"])
+@pytest.mark.parametrize("through", [A, PAGE])
+def test_nobody_reads_a_closed_section_while_something_behind_it_is_unfinished(unread, problem, through):
+    """The change itself may land. The program that reads the old file itself may go on."""
+    page = "us-ca:policies/new"
+    name = {"old file": OLD_WHOLE, "open section": D}.get(problem, page)
+    new = changed(unread, (through, name))
+    if problem in ("unsigned", "outside the list"):
+        cited = D if problem == "outside the list" else page
+        new.put(page, rule_file(cited))
+        new = unsigned(new, page) if problem == "unsigned" else new
+    words = {"missing": "no rule file", "unsigned": "isn't signed", "outside the list": "it cites only", "old file": "only its existing"}
+    if problem != "outside the list":  # A new file like that needs a list first.
+        assert tool.findings(unread, new) == []
+    (reason,) = refused(changed(new, SPEC=program(A)))
+    assert f"can't read {name} yet: " in reason and words.get(problem, "isn't closed") in reason
+
+
+def test_a_program_needs_the_signatures_behind_a_closed_section(unread):
+    read = changed(unread, SPEC=program(A))
+    assert tool.findings(unread, read) == []
+    (reason,) = tool.findings(read, unsigned(read, PAGE))
+    assert f"can't read {PAGE} yet: {PAGE} isn't signed" in reason
+    gone = Files({path: text for path, text in read.items() if path != years.module_path(PAGE)})
+    assert "no rule file has this name" in tool.findings(read, gone)[0]
+
+
+def test_an_open_section_behind_a_closed_one_can_still_change(tree):
+    """Both read each other. The closed one doesn't hold up the other, whose own closing looks at everything."""
+    main = changed(whole(tree), (A, D), (D, A), SPEC=program(MIX))
+    main = changed(main, LIST=close(main))
+    e, f = tool.target_of(f"{OTHER}/e"), tool.target_of(f"{OTHER}/f")
+    reopened = changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "d"}, {"row": "e", "open": "New."}))
+    renamed = changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "f", "why": "New name."}, replaces=[D]))
+    for before, after in (
+        (main, reopened),
+        (main, changed(main, (D, A, e))),
+        (main, renamed),
+        (renamed, changed(renamed, (f, A))),
+    ):
+        assert tool.findings(before, after) == []
+    broken = changed(main, (D, A, e))
+    assert e in str(tool.findings(broken, changed(broken, OTHER_LIST=close(broken, OTHER))))
+
+
+def test_an_existing_reader_reaches_an_old_file_only_past_closed_sections(tree):
+    main = changed(whole(tree), (A, OLD_WHOLE), (OLD_WHOLE,), SPEC=program(A))
+    main[OTHER_LIST] = listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE])
+    main[LIST] = close(main)
+    (reason,) = refused(main)
+    assert f"can't read {OLD_WHOLE} yet" in reason and f"{A} -> {OLD_WHOLE}" in reason
+    assert refused(changed(main, SPEC=program(OLD_WHOLE))) == []
+
+
+@pytest.mark.parametrize("text", ["null\n", "", "# Nothing.\n", "[]\n"])
+def test_a_rule_file_without_a_mapping_closes_nothing(tree, text):
+    line = {"row": "a", "file": "a", "why": "Signed."}
+    main = changed(tree, (A,), LIST=listed(SECTION, line, replaces=[OLD]))
+    path = years.module_path(A)
+    main.put(A, {})
+    record = json.loads(main[MANIFEST])
+    record["applied_files"] = [{"path": path, "sha256": hashlib.sha256(text.encode()).hexdigest()}]
+    main |= {path: text, MANIFEST: json.dumps(record)}
+    main = Files(main)
+    assert tool.unsigned(main, A) == ""
+    with pytest.raises(tool.ListError, match=f"{path}: expected a mapping"):
+        tool.findings(main, changed(main, LIST=close(main)))
+
+
+def test_a_program_goes_by_its_own_name_not_by_its_folder(tree):
+    """On main many programs have a longer folder than name; only the old files ask who reads them."""
+    tree[SPEC] = program(OLD, name="us-ca/tanf")
+    assert "only its existing programs" in refused(tree)[0]
+    tree[SPEC] = program(MIX, name="us-ca/tanf")
+    tree["programs/us/other/part-1.yaml"] = program(MIX, name="us/other/part-1")
+    assert refused(tree) == []
+
+
+@pytest.mark.parametrize("where", ["row", "scope"])
+def test_a_line_break_in_a_name_stays_in_one_line(tmp_path, capsys, tree, where):
+    if where == "row":
+        tree[LIST] = tree[LIST].replace("row: a,", 'row: "a\\nb",', 1)
+        path, words = LIST, "has a name that isn't like d/6/iii/A"
+    else:
+        tree[SPEC] = 'program: us-ca/snap\nscope: {federal: [policies/mix], "a\\nb": 1}\n'
+        path, words = SPEC, "scope.a b needs a list of names"
+    answer = said(tmp_path, capsys, tree)
+    assert path in answer and words in answer
+
+
+def test_a_section_can_close_before_one_it_reads_also_beside_a_closed_one(tree):
+    """The closing asks for finished files, not for closed sections."""
+    third = "us/regulations/7-cfr/273/24"
+    a, path = tool.target_of(f"{third}/a"), f"{tool.LISTS}/{third}.yaml"
+    main = changed(whole(tree), (D, a), (a, D), SPEC=program(MIX))
+    main = changed(main, LIST=close(main))
+    main[path] = listed(third, {"row": "a", "file": "a"})
+    assert tool.findings(main, changed(main, OTHER_LIST=close(main, OTHER))) == []
+    assert "isn't signed" in str(tool.findings(unsigned(main, a), changed(unsigned(main, a), OTHER_LIST=close(main, OTHER))))
+
+
+@pytest.mark.parametrize("name", [f"{TWO}/z", OLD])
+def test_a_program_reads_only_the_named_files_of_a_closed_section(unread, name):
+    """An unlisted file or a predecessor isn't finished, whatever its signature says."""
+    main = changed(unread, (tool.target_of(f"{SECTION}/z"),), (OLD,))
+    reason = tool.findings(main, changed(main, (PAGE, name), SPEC=program(A)))[0]
+    assert f"can't read {name} yet: " in reason and LIST in reason and f"{A} -> {PAGE} -> {name}." in reason
+
+
+@pytest.mark.parametrize("value", ["false", "null", "x", "{a: 1}", "1"])
+def test_the_outputs_of_a_program_are_a_list(tmp_path, capsys, tree, value):
+    """The build goes through them one by one."""
+    tree[SPEC] = program(MIX) + f"outputs: {value}\n"
+    assert f"{SPEC}: outputs needs a list" in said(tmp_path, capsys, tree)
+
+
+THIRD = "us/regulations/7-cfr/273/10"
+T, THIRD_LIST = tool.target_of(f"{THIRD}/a"), f"{tool.LISTS}/{THIRD}.yaml"
+
+
+@pytest.mark.parametrize("through", [PAGE, OLD_WHOLE])
+def test_a_closed_section_that_a_program_does_not_read_takes_nothing_from_it(tree, through):
+    """The program reaches the old file, or an unsigned page behind it, by its own way."""
+    main = changed(whole(tree), (A, OLD_WHOLE, MIX), (OLD_WHOLE, MIX), (PAGE, OLD_WHOLE), (MIX,), SPEC=program(through))
+    main[OTHER_LIST] = listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE])
+    main[LIST] = close(main)
+    assert refused(main) == [] == refused(unsigned(main, MIX))
+    both = changed(main, SPEC=program(through, B))
+    assert refused(both) == []  # It still has its own way to the old file.
+    assert "isn't signed" in str(refused(unsigned(both, MIX)))
+
+
+@pytest.mark.parametrize("where", ["list", "program", "rule file"])
+@pytest.mark.parametrize("kind", ["deep", "bytes"])
+def test_text_that_no_reader_takes_gives_one_sentence_with_its_path(tmp_path, capsys, tree, where, kind):
+    path = {"list": LIST, "program": SPEC, "rule file": years.module_path(A)}[where]
+    tree = changed(tree, (A,), SPEC=program(A))
+    if (where, kind) == ("rule file", "deep"):
+        pytest.skip("the loader of rule files reads any depth")
+    tree[path] = "x: " + "[" * 2000 + "]" * 2000 + "\n"
+    if kind == "deep":
+        assert f"{path}: not readable as YAML (" in said(tmp_path, capsys, tree)
+        return
+    del tree[path]
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_bytes(b"x: \xff\n")
+    assert f"{path}: not readable as text (" in said(tmp_path, capsys, tree)
+    with pytest.raises(UnicodeError, match=f"{path}: not readable as text"):
+        years.Commit(tmp_path, "HEAD").text(path)
+
+
+def test_a_finding_is_one_line(tmp_path, capsys, tree):
+    tree[SPEC] = 'program: us-ca/snap\nscope: {federal: [policies/mix], state: ["a\\nb"]}\n'
+    (reason,) = json.loads(said(tmp_path, capsys, tree))
+    assert "\n" not in reason and "a b" in reason and SPEC in reason
+
+
+@pytest.mark.parametrize("name", ["/", " / ", "//", "\u00a0", "/\u00a0/", "us-ca//snap", "us-ca/ /snap", "us-ca/snap/"])
+def test_a_program_name_has_a_part(tmp_path, capsys, tree, name):
+    """The build takes the first and the last part."""
+    tree[SPEC] = program(MIX, name=name)
+    assert f"{SPEC}: program needs a name" in said(tmp_path, capsys, tree)
+
+
+@pytest.mark.parametrize("words", ["", " ", "/", " / ", "\u00a0", "()", ".", "us", "us/regulation", "us/regulation/ /", "7/273/9", "us:statutes/7/2015", "US/regulation/7/273/9", "us/regulation/7/273/7()", "us/regulation/7/273/7(", "us/regulation/7/273/7)", "us/regulation/7/273/§7"])
+@pytest.mark.parametrize("field", ["corpus_citation_path", "corpus_citation_paths"])
+def test_only_a_real_citation_is_another_source(tmp_path, capsys, tree, field, words):
+    """It has a jurisdiction, a kind and a part, like each citation on main."""
+    source = {"corpus_citation_path": "us/regulation/7/273/2/a", "corpus_citation_paths": ["us/regulation/7/273/2/a"]}
+    source[field] = words if field == "corpus_citation_path" else [*source[field], words]
+    tree = changed(tree, (PAGE,), SPEC=program(PAGE))
+    tree.put(PAGE, {**rule_file(PAGE), "module": {"source_verification": source}})
+    answer = said(tmp_path, capsys, tree)
+    assert f"{years.module_path(PAGE)}: " in answer and ("a citation needs the form" in answer or "needs a list of paths" in answer)
+
+
+@pytest.mark.parametrize("cited", [" us/regulation/7/273/2/a", "us/regulation/7/273/2/a/", "us//regulation/7/273/2(a)", "/us/regulation/7/273/2 (a) "])
+def test_spaces_and_slashes_around_a_citation_change_nothing(cited):
+    module = {"source_verification": {"corpus_citation_path": cited}}
+    assert tool.cites(module) == {"us/regulation/7/273/2/a"}
+
+
+def test_the_first_list_of_a_section_can_replace_what_a_closed_one_reads(tree):
+    main = changed(whole(tree), (A, OLD_WHOLE), (OLD_WHOLE,), SPEC=program(MIX))
+    main[LIST] = close(main)
+    assert tool.findings(main, changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE]))) == []
+
+
+def test_a_manifest_too_deep_to_read_signs_nothing(monkeypatch, tree):
+    """How deep that is differs between versions of Python."""
+    def deep(text: str) -> None:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(years.json, "loads", deep)
+    with pytest.raises(years.YearsError, match="isn't signed"):
+        years.require_signed(changed(tree, (A,)), A)
+
+
+def test_a_closed_section_moves_from_a_replaced_file_to_the_new_one(tree):
+    main = changed(whole(tree), (A, D), (D,), SPEC=program(MIX))
+    main[LIST] = close(main)
+    f = tool.target_of(f"{OTHER}/f")
+    renamed = changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "f", "why": "New name."}, replaces=[D]))
+    landed = changed(renamed, (f,))
+    shut = changed(landed, OTHER_LIST=close(landed, OTHER))
+    assert tool.findings(main, renamed) == tool.findings(renamed, landed) == tool.findings(landed, shut) == []
+    (reason,) = tool.findings(shut, changed(shut, SPEC=program(A)))
+    assert f"can't read {D} yet: only its existing programs" in reason
+    moved = changed(shut, (A, f))
+    assert tool.findings(shut, moved) == [] == tool.findings(moved, changed(moved, SPEC=program(A)))
+
+
+@pytest.mark.parametrize("field", ["lines", "replaces", "key", "program key", "scope key"])
+def test_a_value_that_python_cannot_print_keeps_the_path(tmp_path, capsys, tree, field):
+    huge = "0x" + "f" * 4000
+    if field == "program key":
+        tree[SPEC] = f"{program(MIX)}? {huge}\n: 1\n"
+    elif field == "scope key":
+        tree[SPEC] = f"program: us-ca/snap\nscope:\n  federal: [policies/mix]\n  ? {huge}\n  : []\n"
+    elif field == "key":
+        tree[LIST] += f"? {huge}\n: 1\n"
+    else:
+        tree[LIST] = re.sub(rf"(?ms)^{field}:.*?(?=^\w|\Z)", f"{field}: [{huge}]\n", tree[LIST])
+        assert huge in tree[LIST]
+    assert f"{SPEC if 'key' in field and field != 'key' else LIST}: " in said(tmp_path, capsys, tree)
+
+
+@pytest.mark.parametrize("where", ["scope", "replaces"])
+@pytest.mark.parametrize("head", [[], ["HEAD"]])
+def test_a_name_that_no_path_can_have_keeps_the_path(tmp_path, capsys, tree, where, head):
+    if where == "scope":
+        tree[SPEC] = 'program: us-ca/snap\nscope: {federal: ["policies/\\uD800"], state: []}\n'
+    else:
+        tree[LIST] = tree[LIST].replace(OLD, f'"{TWO}/\\uD800"')
+        assert "uD800" in tree[LIST]
+    said(tmp_path, capsys, tree)  # Writes and commits the files.
+    try:
+        assert tool.main(["--root", str(tmp_path), "check", "HEAD", *head]) == 0
+        answer = capsys.readouterr().out
+    except SystemExit as error:
+        answer = str(error)
+    assert (SPEC if where == "scope" else LIST) in answer
+
+
+@pytest.mark.parametrize("name", [PAGE, D])
+def test_no_file_on_the_way_leaves_a_part_of_the_section_open(tree, name):
+    """Also one that is signed and belongs to somebody else."""
+    leaves = {"deferred_outputs": [{"output": f"{TWO}/b/2#x"}]}
+    main = changed(whole(tree), (A, name), (name,), SPEC=program(MIX))
+    open_ = Files(main)
+    open_.put(name, {**rule_file(name), "module": {**rule_file(name)["module"], **leaves}})
+    words = f"{years.module_path(name)} leaves a part of this section open: {TWO}/b/2#x"
+    assert words in str(tool.findings(open_, changed(open_, LIST=close(open_))))
+    assert tool.findings(main, changed(main, LIST=close(main))) == []
+    main[OTHER_LIST] = close(main, OTHER)
+    main[LIST] = close(main)
+    unread_ = Files(main)
+    main[SPEC] = program(A)
+    assert tool.findings(main, main) == [] == refused(main)
+    later = Files(main)
+    later.put(name, {**rule_file(name), "module": {**rule_file(name)["module"], **leaves}})
+    assert words in str(refused(later)) and words in str(tool.findings(main, later))
+    assert tool.findings(unread_, changed(later, SPEC=unread_[SPEC])) == []
+    given = {"deferred_outputs": [{"output": f"{TWO}/b#x"}, {"output": "own"}]}  # Another file of the list gives the first.
+    fine = Files(main)
+    fine.put(name, {**rule_file(name), "module": {**rule_file(name)["module"], **given}})
+    if name == PAGE:
+        assert tool.findings(main, fine) == [] == refused(fine)
+
+
+@pytest.mark.parametrize("listed_", [True, False])
+@pytest.mark.parametrize("name", [OLD_WHOLE, PAGE])
+def test_no_signature_is_lost_behind_a_replaced_file(tree, name, listed_):
+    """A closed section reads the old file, and it a page. The program may keep the file, but not without its signature."""
+    main = changed(whole(tree), (A, OLD_WHOLE), (OLD_WHOLE, PAGE), (PAGE,), SPEC=program(A, OLD_WHOLE), OTHER_LIST=None)
+    main[LIST] = close(main)
+    if listed_:
+        main[OTHER_LIST] = listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE])
+    assert tool.findings(main, main) == [] == refused(main)
+    lost = unsigned(main, name)
+    assert f"{name} isn't signed" in str(refused(lost))
+
+
+def test_close_refuses_what_check_would_refuse(tmp_path, capsys, tree):
+    """A test reads the new file and the old one through a page. Nothing in the section itself speaks against closing."""
+    bench = f"{tool.BENCH}/us-ca/snap/fy-2026.yaml"
+    main = changed(whole(tree), (PAGE, OLD), SPEC=None)
+    main[bench] = program(A, PAGE) + "tests_only: true\n"
+    shut = changed(main, LIST=close(main))
+    assert tool.not_whole(shut, tool.read_lists(shut)[LIST]) == []
+    (reason,) = tool.findings(main, shut)
+    said(tmp_path, capsys, main)
+    with pytest.raises(SystemExit, match=re.escape(reason)):
+        tool.main(["--root", str(tmp_path), "close", SECTION, "--report", "ok"])
+    assert (tmp_path / LIST).read_text() == main[LIST]
+
+
+def test_a_list_can_replace_a_file_that_reads_something_unsigned(tree):
+    """The open file was free to read it. Naming its replacement makes nothing worse."""
+    main = changed(whole(tree), (A, D), SPEC=program(MIX))
+    main[LIST] = close(main)
+    reads = unsigned(changed(main, (D, PAGE)), PAGE)
+    assert tool.findings(main, reads) == []
+    named = changed(reads, OTHER_LIST=listed(OTHER, {"row": "d", "file": "f", "why": "New name."}, replaces=[D]))
+    assert tool.findings(reads, named) == []
+
+
+def leaving(tree: Files, name: str, output: str, *imports: str) -> Files:
+    """The file, signed, leaves this output to others."""
+    new = Files(tree)
+    file = rule_file(name, *imports)
+    file["module"]["deferred_outputs"] = [{"output": output}]
+    new.put(name, file)
+    return new
+
+
+def test_a_section_does_not_close_over_an_unfinished_one(tree):
+    """The page behind the other section leaves a part of that one open."""
+    main = leaving(changed(whole(tree), (A, D), (D, PAGE), SPEC=program(MIX)), PAGE, f"{tool.target_of(OTHER)}/z#x")
+    for folder, path in ((SECTION, LIST), (OTHER, OTHER_LIST)):
+        assert "/7/z#x" in str(tool.findings(main, changed(main, **{"LIST" if path == LIST else "OTHER_LIST": close(main, folder)})))
+    fine = changed(main, (PAGE,))
+    first = changed(fine, LIST=close(fine))
+    assert tool.findings(fine, first) == [] == tool.findings(first, changed(first, OTHER_LIST=close(first, OTHER)))
+
+
+def test_a_part_left_open_stops_every_program_that_reads_the_section(tree):
+    """Behind another closed section, or listed by the program itself."""
+    main = changed(whole(tree), (A, D), (D, PAGE), (PAGE,), SPEC=program(A))
+    main |= {LIST: close(main), OTHER_LIST: close(main, OTHER)}
+    main = Files(main)
+    assert tool.findings(main, main) == []
+    later = leaving(main, PAGE, f"{TWO}/z#x")
+    assert f"{TWO}/z#x" in str(tool.findings(main, later))
+    apart = changed(main, (D,), SPEC=program(A, PAGE))
+    assert tool.findings(main, apart) == []
+    assert f"{TWO}/z#x" in str(refused(leaving(apart, PAGE, f"{TWO}/z#x")))
+
+
+def test_a_program_that_keeps_an_old_file_needs_the_rest_like_any_other(tree):
+    main = changed(whole(tree), (A, OLD_WHOLE), (OLD_WHOLE,), SPEC=program(A, OLD_WHOLE))
+    main |= {OTHER_LIST: listed(OTHER, {"row": "d", "file": "d"}, replaces=[OLD_WHOLE]), LIST: close(main)}
+    main = Files(main)
+    assert refused(main) == []
+    assert f"{TWO}/z#x" in str(refused(leaving(main, OLD_WHOLE, f"{TWO}/z#x")))
+
+
+@pytest.mark.parametrize("sign", ["\\n", "\\0", "\\u200b", "\\t"])
+def test_a_sign_that_nobody_sees_keeps_the_path_of_the_list(tmp_path, capsys, tree, sign):
+    tree[LIST] = re.sub(rf"(?m)^  - .*{OLD}.*$", lambda found: f'  - "{OLD}{sign}k"', tree[LIST])
+    assert sign in tree[LIST]
+    assert f"{LIST}: entry 1 under replaces isn't a name" in said(tmp_path, capsys, tree)
+
+
+@pytest.mark.parametrize("value", ["[null]", "[{}]", "[' ']", "[1]", "[a, '']"])
+def test_each_output_of_a_program_has_a_name(tmp_path, capsys, tree, value):
+    tree[SPEC] = program(MIX) + f"outputs: {value}\n"
+    assert f"{SPEC}: outputs needs a list of names" in said(tmp_path, capsys, tree)
+
+
+def test_a_page_about_an_unfinished_section_keeps_another_one_open(tree):
+    """That section has a list with an open line. Once the line is settled, both can close."""
+    main = changed(whole(tree), (A, MIX), SPEC=None)
+    main.put(MIX, rule_file(D))
+    asks = changed(main, OTHER_LIST=listed(OTHER, {"row": "d", "file": "d"}, {"row": "e", "open": "Who counts?"}))
+    (reason,) = tool.findings(asks, changed(asks, LIST=close(asks)))
+    assert reason.startswith(f"{LIST}: {A} -> {MIX}: it cites only ")
+    assert tool.findings(main, changed(main, LIST=close(main))) == []
+
+
+def test_close_also_looks_at_the_programs_under_the_list_of_today(tmp_path, capsys, tree):
+    """A program that already reads the open section was wrong before. Closing doesn't make up for it."""
+    main = changed(whole(tree), SPEC=program(A))
+    (reason,) = refused(main)
+    assert reason in tool.findings(main, changed(main, LIST=close(main)))
+    said(tmp_path, capsys, main)
+    with pytest.raises(SystemExit, match=re.escape(reason)):
+        tool.main(["--root", str(tmp_path), "close", SECTION, "--report", "ok"])
+
+
+def test_a_finding_shows_a_sign_that_nobody_sees(tree):
+    main = changed(tree, SPEC=program(MIX))
+    (reason,) = tool.findings(main, changed(main, (MIX, "us:policies/m\u200bix\u00ad")))
+    assert reason.isprintable() and r"us:policies/m\u200bix\xad" in reason
+
+
+@pytest.mark.parametrize("name", [A, D, PAGE])
+def test_nothing_on_the_way_leaves_a_part_of_another_section_open(tree, name):
+    """Neither a file of the section that closes, nor one of the other section, nor a page."""
+    links = {A: PAGE, PAGE: D, D: B}
+    main = changed(whole(tree), *links.items(), SPEC=None)
+    left = leaving(main, name, f"{tool.target_of(OTHER)}/z#x", links[name])
+    words = f"{years.module_path(name)} leaves a part of this section open: {tool.target_of(OTHER)}/z#x"
+    assert any(words in one for one in tool.findings(left, changed(left, LIST=close(left))))
+    assert tool.findings(main, changed(main, LIST=close(main))) == []
+
+
+def test_a_replaced_file_beside_a_closed_section_is_refused_through_every_sibling(tree) -> None:
+    """The program lists a, which reads nothing. Its sibling b reads the file that took the place of the old one."""
+    old = tool.target_of(OTHER)
+    main = changed(whole(tree), (B, D), (old,), SPEC=None)
+    main[OTHER_LIST] = listed(OTHER, {"row": "d", "file": "d"}, replaces=[old])
+    main = changed(main, OTHER_LIST=close(main, OTHER))
+    main = changed(main, LIST=close(main))
+    for first in (A, B):
+        reasons = refused(changed(main, SPEC=program(first, old)))
+        assert any(f"reads {D} and also {old}, which {OTHER_LIST} replaces" in reason for reason in reasons)
+
+
+def cites_the_other(tree: Files) -> Files:
+    """A file of the first list cites only the second section, and its line says why."""
+    lines = ({"row": "a", "file": "a", "why": "It carries out the other section."}, *LINES[1:])
+    main = changed(whole(tree), LIST=listed(SECTION, *lines, replaces=[OLD]), SPEC=None)
+    main.put(A, rule_file(D))
+    return main
+
+
+def test_a_file_of_a_list_that_cites_only_an_open_section_waits_for_it(tree) -> None:
+    main = cites_the_other(tree)
+    assert tool.findings(main, changed(main, LIST=close(main))) == []  # The other section is whole.
+    lines = ({"row": "d", "file": "d"}, {"row": "e", "open": "Who counts?"})
+    main = changed(main, OTHER_LIST=listed(OTHER, *lines))
+    found = tool.findings(main, changed(main, LIST=close(main)))
+    assert any(f"{A}: it cites only us/regulation/7/273/" in reason for reason in found)
+    by_hand = changed(main, LIST=close(main), SPEC=program(A))
+    assert any("it cites only" in reason for reason in refused(by_hand))
+
+
+def test_a_section_with_an_unsigned_file_is_not_whole_for_a_citation(tree) -> None:
+    main = cites_the_other(tree)
+    main = Files({path: text for path, text in main.items() if path != f"{years.MANIFESTS}/{OTHER}/d.json"})
+    found = tool.findings(main, changed(main, LIST=close(main)))
+    assert any(f"{A}: it cites only" in reason for reason in found)
+
+
+@pytest.mark.parametrize("pin", [None, "", "[toolchain]\n", "toolchain = 1\n", "[toolchain\n", "x=" + "[" * 5000])
+def test_a_pin_without_a_release_is_one_sentence(tree, tmp_path, pin) -> None:
+    main = changed(whole(tree), PINS=pin)
+    with pytest.raises(tool.ListError, match="toolchain.toml names no axiom_corpus_release"):
+        tool.findings(main, changed(main, LIST=close(main)))
+    write_tree(main, tmp_path)
+    with pytest.raises(SystemExit, match="Nothing was written. .*toolchain.toml names no"):
+        tool.main(["--root", str(tmp_path), "close", SECTION, "--report", "rulespec-us#1"])
+
+
+@pytest.mark.parametrize("text", ["[]\n", "null\n", "42\n"])
+def test_a_file_without_rules_is_not_called_missing(tree, text) -> None:
+    main = changed(whole(tree), (B, PAGE), SPEC=program(PAGE))
+    main[years.module_path(PAGE)] = text
+    try:
+        found = refused(main)
+    except tool.ListError as error:
+        found = [str(error)]
+    assert found and all(years.module_path(PAGE) in reason or "holds no rules" in reason for reason in found)
+    assert not any("no rule file has this name" in reason for reason in found)
+
+
+@pytest.mark.parametrize("why", ["a\u0085b", "a\u2028b", "a\ufeffb", "Café “a” – b", "a: b, [c] # d", "a\nb"])
+def test_a_list_closes_with_any_character_in_a_reason(tree, why) -> None:
+    data = yaml.safe_load(whole(tree)[LIST])
+    data["lines"][0]["why"] = why
+    text = tool.written(SECTION, data)
+    assert yaml.safe_load(text)["lines"][0]["why"] == why
+    assert text.count("Café") == why.count("Café")
+
+
+@pytest.mark.parametrize("text", ["module: []\n", "[]\n", "module: {source_verification: {corpus_citation_path: 1}}\n"])
+def test_a_broken_file_of_another_list_stops_only_who_reads_it(tree, text) -> None:
+    main = changed(whole(tree), SPEC=None)
+    main[f"{OTHER}/d.yaml"] = text
+    assert tool.findings(main, changed(main, LIST=close(main))) == []
+    main = changed(main, (A, D))
+    try:
+        found = tool.findings(main, changed(main, LIST=close(main)))
+    except tool.ListError as error:  # The commands end with this sentence.
+        found = [str(error)]
+    assert found and all(f"{OTHER}/d.yaml" in reason for reason in found)
+
+
+@pytest.mark.parametrize("body", [1, 0, False, [], {}])
+def test_a_law_row_without_text_is_one_sentence(tree, tmp_path, body) -> None:
+    write_tree(whole(tree), tmp_path)
+    release(tmp_path, stored(body=body) + b"".join(stored("/" + line["row"]) for line in LINES), name=RELEASE)
+    with pytest.raises(SystemExit, match=r"^[^\n]*:1: the body of us/regulation/7/273/2 needs text$"):
+        make_at(tmp_path)
+
+
+@pytest.mark.parametrize("text", ["extends: ''\n", "module: {deferred_outputs: [{output: ''}]}\n", "module: {deferred_outputs: [{output: ' '}]}\n"])
+def test_an_empty_name_is_refused(text) -> None:
+    with pytest.raises(tool.ListError, match="needs"):
+        tool.shaped(yaml.safe_load(text), "us/policies/x.yaml")
+
+
+def test_a_manifest_that_is_no_text_stops_only_who_needs_it(tree, monkeypatch) -> None:
+    main = changed(whole(tree), SPEC=None)
+    closing = close(main)
+    read = tool.unsigned
+
+    def broken(where, name):
+        if name == D:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return read(where, name)
+
+    monkeypatch.setattr(tool, "unsigned", broken)
+    assert tool.findings(main, changed(main, LIST=closing)) == []
+    main = changed(main, (A, D))
+    with pytest.raises(UnicodeDecodeError):
+        tool.findings(main, changed(main, LIST=closing))
