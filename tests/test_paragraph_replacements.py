@@ -4,7 +4,8 @@ axiom-encode reads ``.axiom/paragraph-replacements.yaml`` and leaves the listed 
 of two checks (docs/paragraph-replacements.md there). It can't say which file is older, and
 the list of a pull request counts at once. So each change of the list is compared with its
 base here: an entry comes in only while the old file stands on the base as the entry says,
-and the new one doesn't stand there yet.
+and the new one doesn't stand there yet. If the old file is repaired later, its entry gets
+the new sha256 in the same change.
 """
 
 from __future__ import annotations
@@ -55,8 +56,8 @@ def entries(tree: years.Tree) -> dict[str, dict]:
     return data["replacements"]
 
 
-def pairs(listed: Mapping[str, dict]) -> set[tuple[str, str, str]]:
-    return {(old, entry["sha256"], new) for old, entry in listed.items() for new in entry["paragraphs"]}
+def pairs(listed: Mapping[str, dict]) -> set[tuple[str, str]]:
+    return {(old, new) for old, entry in listed.items() for new in entry["paragraphs"]}
 
 
 def problems(base: years.Tree, head: years.Tree) -> list[str]:
@@ -66,18 +67,21 @@ def problems(base: years.Tree, head: years.Tree) -> list[str]:
     except tool.ListError as error:
         return [str(error)]
     try:
-        known = pairs(entries(base))
+        before = entries(base)
     except tool.ListError:  # A list that doesn't load leaves nothing out, so each entry is new.
-        known = set()
+        before = {}
     found = []
     for old, entry in listed.items():
         text = head.text(old)
-        if text is None or sha256(text) != entry["sha256"]:
-            why = "is gone" if text is None else "has changed"
-            found.append(f"{LIST}: {old} {why}, so its entry has to go")
-    for old, digest, new in sorted(pairs(listed) - known):
+        if text is None:
+            found.append(f"{LIST}: {old} is gone, so its entry has to go")
+        elif sha256(text) != entry["sha256"]:
+            found.append(f"{LIST}: {old} has another sha256. Whoever changes the file changes its entry too")
+        elif old in before and before[old]["sha256"] != entry["sha256"] and text == base.text(old):
+            found.append(f"{LIST}: {old} doesn't change here, so its entry can't get another sha256")
+    for old, new in sorted(pairs(listed) - pairs(before)):
         text = base.text(old)
-        if text is None or sha256(text) != digest:
+        if text is None or sha256(text) != listed[old]["sha256"]:
             found.append(f"{LIST}: {old} doesn't stand on main with this sha256, so it can't be listed yet")
         if base.text(new) is not None:
             found.append(f"{LIST}: {new} stands on main already, so it can't be listed as a file to come")
@@ -140,18 +144,48 @@ def test_the_old_file_has_to_stand_on_main_as_it_is(main) -> None:
         assert reason == f"{LIST}: {OLD} doesn't stand on main with this sha256, so it can't be listed yet"
 
 
-@pytest.mark.parametrize("text, why", [(None, "is gone"), ("newer", "has changed")])
-def test_an_entry_goes_with_its_old_file(main, text, why) -> None:
-    listed = changed(main, LIST=written(A), A="a")
-    (reason,) = problems(listed, changed(listed, OLD=text))
-    assert reason == f"{LIST}: {OLD} {why}, so its entry has to go"
-    assert problems(listed, changed(listed, OLD=text, LIST=None)) == []
+@pytest.fixture
+def landed(main) -> Files:
+    """The old file, its entry, and one of the two new files."""
+    return changed(main, LIST=written(A, B), A="a")
 
 
-def test_another_digest_makes_a_new_entry(main) -> None:
-    listed = changed(main, LIST=written(A), A="a")
-    found = problems(listed, changed(listed, OLD="newer", LIST=written(A, text="newer")))
-    assert len(found) == 2 and "doesn't stand on main" in found[0] and "already" in found[1]
+def test_an_entry_goes_with_its_old_file(landed) -> None:
+    gone = f"{LIST}: {OLD} is gone, so its entry has to go"
+    assert problems(landed, changed(landed, OLD=None)) == [gone]
+    assert problems(landed, changed(landed, OLD=None, LIST=None)) == []
+
+
+OTHER = f"{LIST}: {OLD} has another sha256. Whoever changes the file changes its entry too"
+
+
+def test_a_repair_of_the_old_file_changes_its_entry(landed) -> None:
+    assert problems(landed, changed(landed, OLD="repaired")) == [OTHER]
+    for paragraphs in ((A, B), (B, A), (A,)):
+        entry = written(*paragraphs, text="repaired")
+        assert problems(landed, changed(landed, OLD="repaired", LIST=entry)) == []
+    # Or the entry goes, and the two checks look at the pair again.
+    assert problems(landed, changed(landed, OLD="repaired", LIST=None)) == []
+
+
+def test_a_sha256_does_not_change_without_its_file(landed) -> None:
+    assert problems(landed, changed(landed, LIST=written(A, B, text="repaired"))) == [OTHER]
+    another = changed(landed, OLD="repaired", LIST=written(A, B, text="something else"))
+    assert problems(landed, another) == [OTHER]
+    # Somebody forgot the entry. It doesn't come back without a change of the file.
+    forgotten = changed(landed, OLD="repaired")
+    (reason,) = problems(forgotten, changed(forgotten, LIST=written(A, B, text="repaired")))
+    assert reason == f"{LIST}: {OLD} doesn't change here, so its entry can't get another sha256"
+    assert problems(forgotten, changed(forgotten, LIST=None)) == []
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_no_new_file_comes_in_with_a_repair(landed, there) -> None:
+    c = A.replace("a.yaml", "c.yaml")
+    before = Files({**landed, **({c: "c"} if there else {})})
+    found = problems(before, changed(before, OLD="repaired", LIST=written(A, B, c, text="repaired")))
+    assert f"{OLD} doesn't stand on main with this sha256" in found[0]
+    assert len(found) == 1 + there and (not there or f"{c} stands on main already" in found[1])
 
 
 WRONG = {

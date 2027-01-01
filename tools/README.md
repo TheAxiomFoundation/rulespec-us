@@ -239,7 +239,10 @@ out of two checks; its `docs/paragraph-replacements.md` has the form of the list
 
 - An entry comes in only while its old file stands on main with the listed sha256
   and its new files don't stand there yet.
-- An entry goes when its old file goes or changes.
+- An entry goes when its old file goes.
+- A repair of the old file brings the new sha256 into its entry, in the same pull
+  request and without a further file. Who reviews the repair compares the old file
+  with its paragraphs again.
 - A list that doesn't load is refused.
 
 No check knows which file is older. Who reviews the list looks at both.
