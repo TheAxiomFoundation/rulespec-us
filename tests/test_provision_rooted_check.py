@@ -248,6 +248,25 @@ def test_a_raised_transformation_count_fails(repo):
                                "A count may fall; it may not rise."]
 
 
+def test_a_program_file_may_be_what_it_was_before_mains_last_change(repo):
+    glue = (repo.root / JOIN).read_text()
+    for count in (1, 0):
+        repo.write(PROGRAM, _program(count))
+        repo.write(JOIN, glue.replace("  - name: rule_1\n    kind: parameter\n", ""))
+        fewer = repo.commit(f"{count} left")
+    repo.write("README.md", "Main moves on.\n")
+    fewer = repo.commit("something else")
+    repo.write(PROGRAM, _program(1))
+    assert repo.problems(fewer) == []
+    # Not what it was before that, nothing in between, and no module.
+    for text in (_program(2), _program(1) + "# more\n"):
+        repo.write(PROGRAM, text)
+        assert [p.split(":")[0] for p in repo.problems(fewer)] == [PROGRAM]
+    repo.write(PROGRAM, _program(1))
+    repo.write(JOIN, glue)
+    assert [p.split(":")[0] for p in repo.problems(fewer)] == [JOIN]
+
+
 def _assembled(transformations: int, program: str, more: str = "") -> tuple[str, str]:
     """A request and the program that the composer's script writes from it."""
     request = f"program: us-zz/snap\nprogram_file: {program}\n{more}"
@@ -256,7 +275,17 @@ def _assembled(transformations: int, program: str, more: str = "") -> tuple[str,
     return request, head + _program(transformations)
 
 
-def test_an_assembled_program_is_not_counted(repo):
+REQUIRED = {
+    "type": "workflows",
+    "ruleset_source_type": "Organization",
+    "parameters": {
+        "workflows": [{"path": check.CHECK, "repository_id": check.CHECKS_REPOSITORY, "sha": "5" * 40}]
+    },
+}
+
+
+def test_an_assembled_program_is_not_counted(repo, monkeypatch):
+    monkeypatch.setattr(check, "mains_rules", lambda: json.dumps([REQUIRED]).encode())
     request, text = _assembled(3, PROGRAM)
     repo.write(PROGRAM, text)
     assert len(repo.problems()) == 1  # Without its request it is.
@@ -264,6 +293,16 @@ def test_an_assembled_program_is_not_counted(repo):
     assert repo.problems() == []
     repo.write(check.request_of(PROGRAM), request + "until: x\n")
     assert len(repo.problems()) == 1
+
+
+def test_without_a_required_check_an_assembled_program_is_counted(repo, monkeypatch):
+    monkeypatch.setattr(check, "mains_rules", lambda: b"[]")
+    request, text = _assembled(3, PROGRAM)
+    repo.write(check.request_of(PROGRAM), request)
+    repo.write(PROGRAM, text)
+    (found,) = repo.problems()
+    assert found.startswith(f"{PROGRAM}: 3 transformation(s)")
+    assert found.endswith(f"And no rule of the organization requires {check.CHECK} of axiom-encode at a full commit.")
 
 
 @pytest.mark.parametrize(

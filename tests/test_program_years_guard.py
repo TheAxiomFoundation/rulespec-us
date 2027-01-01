@@ -32,6 +32,8 @@ from test_extend_program_years import (
     years,
 )
 
+base_tool = years.base_tool
+
 # --- this repository ------------------------------------------------------------
 
 
@@ -88,8 +90,18 @@ class Repo:
         return years.problems(self.root, base or self.main, years.Folder(self.root))
 
 
+def mains_rules(**change) -> bytes:
+    """A stored answer of GitHub: an organization rule requires the check at a commit."""
+    workflow = {"path": base_tool.CHECK, "repository_id": base_tool.CHECKS_REPOSITORY}
+    workflow |= {"ref": "refs/heads/main", "sha": "5" * 40} | change
+    rule = {"type": "workflows", "parameters": {"workflows": [workflow]}}
+    queue = {"type": "merge_queue", "parameters": {}, "ruleset_source_type": "Repository"}
+    return json.dumps([queue, rule | {"ruleset_source_type": "Organization"}]).encode()
+
+
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setattr(base_tool, "mains_rules", mains_rules)
     small = Repo(tmp_path / "rulespec-us")
     yield small
     years._reader(small.root).communicate()  # Ends the Git process for this repository.
@@ -272,10 +284,15 @@ def test_an_assembled_program_takes_the_place_of_one_by_hand(repo) -> None:
     assert repo.problems() == [f"{SPEC}: {years.NO_WAY}"]
     repo.write({later: PROGRAM})  # By hand.
     assert repo.problems() == [f"{path}: {years.NO_WAY}" for path in (SPEC, later)]
-    repo.write({later: None, **assembled()})  # In another folder.
-    assert repo.problems() == [f"{SPEC}: {years.NO_WAY}"]
-    repo.write(assembled(later))
+    other = assembled(later)
+    repo.write({**other, later: other[later].replace("program: us/tax", "program: us/credit")})
+    assert repo.problems() == [f"{SPEC}: {years.NO_WAY}"]  # Another program.
+    repo.write(other)
     assert repo.problems() == []
+    repo.write(assembled())  # One more, in another folder, which has the name too.
+    repo.write(dict.fromkeys(other))
+    assert repo.problems() == []
+    repo.write({**dict.fromkeys(assembled()), **other})
     repo.write({SPEC: f"# By hand\n{PROGRAM}"})
     assert repo.problems() == [f"{SPEC}: {years.NO_WAY}"]
     # One that stood there before doesn't count.
@@ -288,6 +305,79 @@ def test_an_assembled_program_takes_the_place_of_one_by_hand(repo) -> None:
     base = repo.commit("the new one takes the place")
     repo.write({SPEC: PROGRAM, **dict.fromkeys(assembled(later))})
     assert repo.problems(base) == []
+
+
+@pytest.mark.parametrize("text", ["- x\n", "outputs: [x]\n", "a: [\n", "<<: {program: us/tax}\n"])
+def test_a_program_by_hand_without_a_name_has_no_place_to_take(repo, text) -> None:
+    repo.write({SPEC: text})
+    base = repo.commit("no program")
+    later = assembled(SPEC.replace("2026", "2027"))
+    repo.write({SPEC: None, **later})
+    assert repo.problems(base) == [f"{SPEC}: {years.NO_WAY}"]
+
+
+NO_RULE = f"no rule of the organization requires {base_tool.CHECK} of axiom-encode at a full commit"
+
+
+def _unreadable():
+    raise OSError("no network")
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (lambda: b"[]", NO_RULE),
+        (lambda: mains_rules(sha=None), NO_RULE),
+        (lambda: mains_rules(sha="5" * 12), NO_RULE),
+        (lambda: mains_rules(sha="5" * 41), NO_RULE),
+        (lambda: mains_rules(path=".github/workflows/other.yml"), NO_RULE),
+        (lambda: mains_rules(repository_id=1), NO_RULE),
+        (lambda: mains_rules().replace(b"Organization", b"Repository"), NO_RULE),
+        (lambda: mains_rules().replace(b'"workflows", "parameters"', b'"other", "parameters"'), NO_RULE),
+        (_unreadable, "can't be read from GitHub (OSError('no network'))"),
+        (lambda: b"", "can't be read from GitHub (JSONDecodeError"),
+        (lambda: b'{"message": "rate limit"}', "can't be read from GitHub (TypeError"),
+        (lambda: b"[{}]", "can't be read from GitHub (KeyError"),
+    ],
+)
+def test_without_a_required_check_nothing_changes(repo, monkeypatch, answer, why) -> None:
+    repo.write({SPEC: None, **assembled(SPEC.replace("2026", "2027"))})
+    assert repo.problems() == []
+    monkeypatch.setattr(base_tool, "mains_rules", answer)
+    found = repo.problems()
+    assert len(found) == 2
+    assert all(why in one and one.endswith(f"Until then {years.NO_WAY}") for one in found)
+    # It isn't asked about anything else.
+    monkeypatch.setattr(base_tool, "mains_rules", lambda: pytest.fail("asked"))
+    repo.write({**dict.fromkeys(assembled(SPEC.replace("2026", "2027"))), SPEC: f"# By hand\n{PROGRAM}"})
+    assert repo.problems() == [f"{SPEC}: {years.NO_WAY}"]
+
+
+def test_the_whole_change_may_be_taken_back(repo) -> None:
+    """A program by hand, which counts, goes for an assembled one, and comes back."""
+    later = SPEC.replace("2026", "2027")
+    counted = f"{PROGRAM}transformations:\n  - name: a\n  - name: b\n"
+    repo.write({SPEC: counted})
+    new = assembled(later)
+    new[later] += "transformations:\n  - name: c\n"
+    waits = {".axiom/composer/waiting/us/tax/fy-2027.request.yaml": new[base_tool.request_of(later)]}
+    repo.write(waits)
+    base = repo.commit("a program by hand, and a request")
+
+    def both() -> list[str]:
+        runner = base_tool.git_runner(repo.root)
+        return [*repo.problems(base), *base_tool.check(repo.root, base, runner)]
+
+    repo.write({SPEC: None, **new, **dict.fromkeys(waits)})
+    assert both() == []
+    repo.commit("the assembled one takes its place")
+    repo.write({"README.md": "Main moves on.\n"})
+    base = repo.commit("something else")
+    repo.write({SPEC: counted, **dict.fromkeys(new), **waits})
+    assert both() == []
+    repo.write({SPEC: f"{counted}  - name: d\n"})
+    by_hand, count = both()
+    assert by_hand == f"{SPEC}: {years.NO_WAY}" and count.startswith(f"{SPEC}: 3 transformation(s)")
 
 
 def test_an_assembled_program_does_not_come_with_what_decides(repo) -> None:

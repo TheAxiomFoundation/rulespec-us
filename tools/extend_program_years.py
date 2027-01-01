@@ -21,9 +21,10 @@ the manifest's signature, nor OLD's manifest. It writes no formula and no progra
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
-refused, unless it is an assembled one: the required check ``verify-program.yml`` writes
-that again. Main's last change of a file may be undone, but a file may be taken away
-only if an assembled program takes its place, or together with its own request.
+refused, unless it is an assembled one and a rule of the organization requires the check
+``verify-program.yml``, which writes that again. Main's last change of a file may be
+undone, but a file may be taken away only if an assembled program of the same name takes
+its place, or together with its own request.
 """
 
 from __future__ import annotations
@@ -496,8 +497,14 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
     found: list[str] = []
     for path in judged:
         try:
-            if not (_undoes_the_last_change(before, head, path) or _is_verified(before, head, path, judged)):
-                found += _series_problems(before, head) if path == SERIES else [f"{path}: {NO_WAY}"]
+            if _undoes_the_last_change(before, head, path):
+                continue
+            if path == SERIES:
+                found += _series_problems(before, head)
+            elif not _is_for_the_check(before, head, path, judged):
+                found.append(f"{path}: {NO_WAY}")
+            elif why := base_tool.no_required_check():
+                found.append(f"{path}: {why}. Until then {NO_WAY}")
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             found.append(f"{path}: {error}")
     return found
@@ -513,19 +520,27 @@ def _assembled(tree: Tree, path: str) -> bool:
     return base_tool.is_assembled(path, tree.text(path), tree.text(base_tool.request_of(path)))
 
 
-def _is_verified(before: Commit, head: Tree, path: str, judged: Iterable[str]) -> bool:
+def _name(text: str | None) -> Any:
+    """The ``program`` that a program file gives."""
+    try:
+        return yaml.load(text or "", Loader=base_tool._Loader)["program"]
+    except (base_tool.MergeKey, yaml.YAMLError, LookupError, TypeError):
+        return None
+
+
+def _is_for_the_check(before: Commit, head: Tree, path: str, judged: Iterable[str]) -> bool:
     """Whether ``verify-program.yml`` decides about this file instead of the guard.
 
     It writes an assembled program again. Such a program may go again with its request.
-    A program by hand may go if a new assembled one comes into the same folder.
+    A program by hand may go if a new assembled one comes that has the same name.
     """
     if head.text(path) is not None:
         return _assembled(head, path)
     if _assembled(before, path):
         return head.text(base_tool.request_of(path)) is None
-    folder = PurePosixPath(path).parent
-    beside = [other for other in judged if PurePosixPath(other).parent == folder]
-    return any(before.text(other) is None and _assembled(head, other) for other in beside)
+    name = _name(before.text(path))
+    new = [other for other in judged if before.text(other) is None and _assembled(head, other)]
+    return name is not None and any(_name(head.text(other)) == name for other in new)
 
 
 def _undoes_the_last_change(before: Commit, head: Tree, path: str) -> bool:

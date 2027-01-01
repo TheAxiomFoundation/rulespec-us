@@ -119,14 +119,22 @@ program file by hand. That holds for the tariff schedule too:
 (`--check`), but the guard doesn't ask it. In both cases, main's last change of the
 file may be undone. Taking a file away is refused, also if that change had added it.
 
-**Assembled programs** are judged by the required check `verify-program.yml`, not by this
-guard. `axiom-encode programs assemble` writes such a program from a request under
+**Assembled programs** are judged by the check `verify-program.yml`, not by this guard.
+`axiom-encode programs assemble` writes such a program from a request under
 `.axiom/composer/`, and the check writes it again and compares it (axiom-encode,
-`docs/program-file-check.md`). The guard steps back if the program's first line says so,
-and if the request beside it names this file and has the sha256 that the file gives. An
-assembled program may go again together with its request. A program by hand may go in the
-change that brings an assembled one into the same folder. `provision_rooted_check.py`
-doesn't count the entries of an assembled program either.
+`docs/program-file-check.md`). The guard steps back if all of this holds:
+
+- The program's first line says that the script wrote it, and the request beside it names
+  this file and has the sha256 that the file gives.
+- A rule of the organization requires the check for main at a full commit. The guard reads
+  that from GitHub's public list of main's rules each time. If it can't read the list, it
+  doesn't step back.
+
+An assembled program may go again together with its request. A program by hand may go in
+the change that brings an assembled one with the same `program`. `provision_rooted_check.py`
+steps back under the same conditions and doesn't count the entries of such a program. It
+also lets a program file be again what it was before main's last change of it, so a change
+that brought an assembled program can be taken back as a whole.
 
 A series has two periods so far. For a third one the script needs a further step.
 
