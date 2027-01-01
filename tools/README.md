@@ -129,8 +129,11 @@ file may be undone. Taking a file away is refused, also if that change had added
 - A rule of the organization requires the check for main at a full commit. The guard reads
   that from GitHub's public list of main's rules each time. If it can't read the list, it
   doesn't step back.
+- The guard's own test asks. It sets `PROGRAM_YEARS_GUARD=1` for the script. Without that,
+  `extend_program_years.py --check` refuses an assembled program too, so whoever asks it
+  has to judge that program itself.
 
-An assembled program may go again together with its request. A program by hand may go in
+An assembled program may go again together with its request, also without that rule. A program by hand may go in
 the change that brings an assembled one with the same `program`. `provision_rooted_check.py`
 steps back under the same conditions and doesn't count the entries of such a program. It
 also lets a program file be again what it was before main's last change of it, so a change

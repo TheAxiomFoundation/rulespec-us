@@ -348,9 +348,9 @@ def test_without_a_required_check_nothing_changes(repo, monkeypatch, answer, why
     repo.write({SPEC: None, **assembled(SPEC.replace("2026", "2027"))})
     assert repo.problems() == []
     monkeypatch.setattr(base_tool, "mains_rules", answer)
-    found = repo.problems()
-    assert len(found) == 2
-    assert all(why in one and one.endswith(f"Until then {years.NO_WAY}") for one in found)
+    (found,) = repo.problems()
+    assert found.startswith(SPEC.replace("2026", "2027"))
+    assert why in found and found.endswith(f"Until then {years.NO_WAY}")
     # It isn't asked about anything else.
     monkeypatch.setattr(base_tool, "mains_rules", lambda: pytest.fail("asked"))
     repo.write({**dict.fromkeys(assembled(SPEC.replace("2026", "2027"))), SPEC: f"# By hand\n{PROGRAM}"})
@@ -382,6 +382,46 @@ def test_the_whole_change_may_be_taken_back(repo) -> None:
     repo.write({SPEC: f"{counted}  - name: d\n"})
     by_hand, count = both()
     assert by_hand == f"{SPEC}: {years.NO_WAY}" and count.startswith(f"{SPEC}: 3 transformation(s)")
+
+
+def test_the_way_back_does_not_need_the_rule(repo, monkeypatch) -> None:
+    later = SPEC.replace("2026", "2027")
+    repo.write({SPEC: None, **assembled(later)})
+    base = repo.commit("an assembled program takes the place of one by hand")
+    monkeypatch.setattr(base_tool, "mains_rules", lambda: pytest.fail("asked"))
+    repo.write(dict.fromkeys(assembled(later)))
+    assert repo.problems(base) == []
+    repo.write({SPEC: PROGRAM})
+    assert repo.problems(base) == []
+    # A program by hand doesn't go alone.
+    base = repo.commit("the way back")
+    repo.write({SPEC: None})
+    assert repo.problems(base) == [f"{SPEC}: {years.NO_WAY}"]
+
+
+def test_only_the_guard_leaves_an_assembled_program_to_the_check(repo, monkeypatch, capsys) -> None:
+    later = SPEC.replace("2026", "2027")
+    repo.write({SPEC: None, **assembled(later)})
+    head = repo.commit("an assembled program")
+    for base, commit in ((repo.main, head), (head, repo.main)):
+        for value in (None, "", "0", "1"):
+            monkeypatch.delenv(years.GUARD, raising=False)
+            if value is not None:
+                monkeypatch.setenv(years.GUARD, value)
+            assert years.main(["--root", str(repo.root), "--check", base, commit]) == 0
+            found = json.loads(capsys.readouterr().out)
+            # Undoing main's last change needs nobody. The assembled one goes.
+            refused = [SPEC, later] if commit == head else [later]
+            assert found == ([] if value == "1" else [f"{path}: {years.NOT_HERE}" for path in refused])
+
+
+def test_the_guard_says_that_it_asks(repo, monkeypatch) -> None:
+    monkeypatch.delenv(years.GUARD, raising=False)
+    tools = {name: (ROOT / name).read_text() for name in years.OWN if name.startswith("tools/")}
+    says = "import json, os\nprint(json.dumps([os.environ.get('PROGRAM_YEARS_GUARD')]))\n"
+    repo.write({**tools, years.SCRIPT: says})
+    base = repo.commit("a script that only says who asks")
+    assert years.findings_by_base(repo.root, base, years.Commit(repo.root, base)) == ["1"]
 
 
 def test_an_assembled_program_does_not_come_with_what_decides(repo) -> None:

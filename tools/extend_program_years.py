@@ -21,8 +21,9 @@ the manifest's signature, nor OLD's manifest. It writes no formula and no progra
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
-refused, unless it is an assembled one and a rule of the organization requires the check
-``verify-program.yml``, which writes that again. Main's last change of a file may be
+refused. Only the guard leaves an assembled one to the check ``verify-program.yml``,
+which writes it again, if a rule of the organization requires that check; ``--check``
+alone refuses it too. Main's last change of a file may be
 undone, but a file may be taken away only if an assembled program of the same name takes
 its place, or together with its own request.
 """
@@ -477,11 +478,11 @@ def changed_paths(root: Path, base: str, head: Tree) -> list[str]:
     return sorted(filter(None, listed.split("\0")))
 
 
-def problems(root: Path, base: str, head: Tree) -> list[str]:
+def problems(root: Path, base: str, head: Tree, *, guard: bool = True) -> list[str]:
     """What the guard has against the change from the commit ``base`` to ``head``.
 
     Only program files, records and the series file are looked at; the rest of the
-    change isn't judged here.
+    change isn't judged here. Without ``guard`` no assembled program passes either.
     """
     changed = changed_paths(root, base, head)
     before = Commit(root, base)
@@ -503,7 +504,9 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
                 found += _series_problems(before, head)
             elif not _is_for_the_check(before, head, path, judged):
                 found.append(f"{path}: {NO_WAY}")
-            elif why := base_tool.no_required_check():
+            elif not guard:
+                found.append(f"{path}: {NOT_HERE}")
+            elif head.text(path) is not None and (why := base_tool.no_required_check()):
                 found.append(f"{path}: {why}. Until then {NO_WAY}")
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             found.append(f"{path}: {error}")
@@ -514,6 +517,12 @@ NO_WAY = (
     "nobody writes, changes or removes a program file by hand. `axiom-encode programs assemble` "
     "writes it from a request. Main's last change of the file may be undone"
 )
+NOT_HERE = (
+    "this script doesn't judge an assembled program or the one whose place it takes. "
+    f"{base_tool.CHECK} of axiom-encode does"
+)
+#: The guard's test sets this for the script that it asks. ``--check`` reads it.
+GUARD = "PROGRAM_YEARS_GUARD"
 
 
 def _assembled(tree: Tree, path: str) -> bool:
@@ -575,7 +584,7 @@ def findings_by_base(root: Path, base: str, head: Tree) -> list[str]:
             archive.extractall(folder, filter="data")
         command = [sys.executable, str(Path(folder) / SCRIPT), "--root", str(root), "--check", base]
         command += [head.sha] if isinstance(head, Commit) else []
-        ran = subprocess.run(command, capture_output=True, text=True)
+        ran = subprocess.run(command, capture_output=True, text=True, env={**os.environ, GUARD: "1"})
     if ran.returncode:
         raise YearsError(f"the script at {base} failed: {ran.stderr.strip()}")
     return json.loads(ran.stdout)
@@ -600,7 +609,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.check:
         base, *head = args.check
-        print(json.dumps(problems(args.root, base, Commit(args.root, *head) if head else Folder(args.root))))
+        tree = Commit(args.root, *head) if head else Folder(args.root)
+        print(json.dumps(problems(args.root, base, tree, guard=os.environ.get(GUARD) == "1")))
         return 0
     if not args.join:
         parser.error("name the two files with --join OLD NEW")
