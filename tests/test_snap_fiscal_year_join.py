@@ -7,7 +7,9 @@ program-artifacts workflow, which installs both).
 
 The Arizona contracts also need the fiscal 2027 modules (rulespec-us#3979).
 They run when this tree holds them, or when ``AXIOM_FY2027_CORPUS_ROOT`` names
-a rulespec-us checkout that does. The small corpus below needs neither.
+a rulespec-us checkout that does. Without an Arizona program for September 2026
+they skip; tests/test_snap_programs_fiscal_2027.py has the same questions for
+California and New York. The small corpus below needs neither.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_program_months import program_for
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -533,10 +536,13 @@ def arizona(tmp_path_factory: pytest.TempPathFactory, engine: str) -> dict:
         other = sorted((ROOT / "us/policies/usda").rglob("*2027*cola*"))
         assert not other, f"fiscal 2027 modules exist, but not as declared: {other}"
         pytest.skip("the fiscal 2027 SNAP modules (rulespec-us#3979) are not in this tree")
+    file = program_for(corpus, "us-az/snap", "2026-09")
+    if file is None:
+        pytest.skip("no us-az/snap program answers for September 2026")
     from axiom_compose import load_corpus_from_roots
 
     state = load_corpus_from_roots([corpus])
-    spec = yaml.safe_load((corpus / "programs/us-az/snap/fy-2026.yaml").read_text())
+    spec = yaml.safe_load(file.read_text())
     one_year = [path for path in spec["scope"]["federal"] if path not in PAGES]
     tmp = tmp_path_factory.mktemp("arizona")
     series = join.load_series(ROOT)

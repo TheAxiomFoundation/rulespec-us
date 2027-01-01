@@ -30,6 +30,9 @@ executable contracts compose the program with axiom-compose, compile it with
 axiom-rules-engine and run it. They need both tools and skip without them,
 unless ``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (set by the program-artifacts
 workflow, which installs both), in which case a missing tool fails.
+
+All of this is about the program that answers for January 2026. Without one there is
+nothing to check here, and this file can go.
 """
 
 from __future__ import annotations
@@ -45,13 +48,15 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_program_months import program_for
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_program_artifacts as builder  # noqa: E402
 import dated_rule_join as join  # noqa: E402
 
-SPEC = ROOT / "programs/us-az/snap/fy-2026.yaml"
+SPEC = program_for(ROOT, "us-az/snap", "2026-01")
+pytestmark = pytest.mark.skipif(SPEC is None, reason="no us-az/snap program answers for January 2026")
 AZ_SCOPE = "policies/des/faa5/na-medical-expenses-and-deduction/medical-deduction"
 AZ_ID = f"us-az:{AZ_SCOPE}"
 AZ_MODULE = ROOT / "us-az" / f"{AZ_SCOPE}.yaml"
