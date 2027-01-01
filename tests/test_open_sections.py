@@ -55,13 +55,19 @@ def rule_file(target: str, *imports: str) -> dict:
     return {"module": {"source_verification": source}, "imports": list(imports), "rules": []}
 
 
-def listed(folder: str, *lines: dict, replaces=(), stored=None) -> str:
+def listed(folder: str, *lines: dict, replaces=(), stored=None, without=()) -> str:
     section = folder.replace("regulations/7-cfr", "regulation/7")
     stored = [line["row"] for line in lines] if stored is None else stored
     count = len({*stored} - {"."})
     rows = {"release": RELEASE, "count": count, "paragraphs": " ".join(map(str, stored))}
     head = {"format": tool.FORMAT, "section": section, "rows": rows, "replaces": list(replaces)}
-    return tool.written(folder, {**head, "lines": list(lines)})
+    extra = {"without": list(without)} if without else {}
+    return tool.written(folder, {**head, "lines": list(lines), **extra})
+
+
+def sentences(*rows: str, name: str = "us-ca/snap", word: str = "asked") -> list[dict]:
+    """Why a program may answer without these rows."""
+    return [{"program": name, "row": row, word: "It asks for that.", "report": "rulespec-us#1"} for row in rows]
 
 
 def program(*scope: str, name: str = "us-ca/snap") -> str:
@@ -131,6 +137,152 @@ def test_a_program_that_reads_an_open_section_is_refused(tree, through) -> None:
         f"The way there: {way}."
     )
     assert sentence in refused(new) and sentence in tool.findings(tree, new)
+
+
+@pytest.fixture
+def explained(tree) -> Files:
+    """An open list with a sentence for each line that the program doesn't read."""
+    return changed(tree, LIST=listed(SECTION, *LINES, replaces=[OLD], without=sentences("a", "c/1")), SPEC=program(MIX))
+
+
+def test_a_program_reads_an_open_section_if_each_other_line_has_a_sentence(explained) -> None:
+    reader = changed(explained, SPEC=program(MIX, B))
+    assert tool.findings(explained, reader) == []
+    # A file that lands changes nothing. Once the program reads it, it needs no sentence.
+    landed = changed(reader, (A,), (C,))
+    assert tool.findings(reader, landed) == []
+    fewer = changed(landed, LIST=listed(SECTION, *LINES, replaces=[OLD], without=sentences("c/1")))
+    assert refused(changed(fewer, SPEC=program(MIX, B, A))) == []
+    assert "us-ca/snap has no sentence for a under without" in refused(fewer)[0]
+
+
+@pytest.mark.parametrize("rows", [["a"], ["c/1"], ["b"], []])
+def test_a_line_without_a_sentence_is_named(explained, rows) -> None:
+    text = listed(SECTION, *LINES, replaces=[OLD], without=sentences(*rows))
+    (reason,) = refused(changed(explained, SPEC=program(MIX, B), LIST=text))
+    missing = [row for row in ("a", "c/1") if row not in rows]
+    said = f"; us-ca/snap has no sentence for {tool.some(missing)} under without" if rows else ""
+    assert f"{LIST} isn't closed (still missing: {SECTION}/a.yaml and 1 more{said})" in reason
+
+
+def test_an_open_question_needs_a_sentence_too(explained) -> None:
+    lines = (*LINES, {"row": "c/2", "open": "Who counts?"})
+    for rows in (("a", "c/1"), ("a", "c/1", "c/2")):
+        text = listed(SECTION, *lines, replaces=[OLD], without=sentences(*rows))
+        found = refused(changed(explained, SPEC=program(MIX, B), LIST=text))
+        assert bool(found) == ("c/2" not in rows), found
+
+
+def test_the_sentences_hold_for_their_own_program_only(explained) -> None:
+    other = changed(explained, SPEC=program(MIX, B, name="us-ca/tanf"))
+    assert "isn't closed" in refused(other)[0] and "under without" not in refused(other)[0]
+
+
+def test_the_sentences_are_on_main_before_the_program_reads(tree, explained) -> None:
+    main = changed(tree, SPEC=program(MIX))
+    assert tool.findings(main, explained) == []
+    (reason,) = tool.findings(main, changed(explained, SPEC=program(MIX, B)))
+    assert "isn't closed" in reason
+
+
+def test_what_the_program_reads_has_to_be_finished(explained) -> None:
+    reader = changed(explained, (B, PIECE), SPEC=program(MIX, B))
+    assert refused(reader) == []
+    for target, at in ((B, B), (PIECE, f"{B} -> {PIECE}")):
+        unsigned = Files(reader)
+        del unsigned[f".axiom/encoding-manifests/{years.module_path(target)[:-5]}.json"]
+        (reason,) = refused(unsigned)
+        assert "isn't signed" in reason and reason.endswith(f"The way there: {at}.")
+    (reason,) = refused(changed(reader, SPEC=program(B, OLD)))
+    assert f"reads {B} and also {OLD}" in reason
+
+
+@pytest.mark.parametrize("output, row", [(f"{A}#x", "a"), (f"{C}/i#x", "c/1"), ("rule_x", "b"), (f"{B}#x", "b")])
+def test_a_part_that_a_file_leaves_open_needs_a_sentence(explained, output, row) -> None:
+    def leaving(target: str, *rows: str) -> Files:
+        draft = rule_file(target)
+        draft["module"]["deferred_outputs"] = [{"output": output}]
+        text = listed(SECTION, *LINES, replaces=[OLD], without=sentences(*rows))
+        return Files({**changed(explained, SPEC=program(MIX, B), LIST=text), **module_files(target, draft)})
+
+    assert refused(leaving(B, "a", "b", "c/1")) == []
+    found = refused(leaving(B, "a", "c/1"))
+    assert bool(found) == (row == "b") and all("leaves a part" in reason for reason in found)
+    assert refused(leaving(MIX, "a", "c/1")) == []  # Outside the section: each line is read, or has its sentence.
+
+
+def test_a_file_outside_the_section_can_name_an_open_line_that_has_a_sentence(explained) -> None:
+    draft = rule_file(MIX)
+    draft["module"]["deferred_outputs"] = [{"output": f"{TWO}/c/2#x"}]
+    lines = (*LINES, {"row": "c/2", "open": "Who counts?"})
+    text = listed(SECTION, *lines, replaces=[OLD], without=sentences("a", "c/1", "c/2"))
+    reader = Files({**changed(explained, SPEC=program(MIX, B), LIST=text), **module_files(MIX, draft)})
+    assert refused(reader) == []
+
+
+def test_the_sentences_count_for_a_section_that_the_program_reads(explained) -> None:
+    draft = rule_file(MIX)
+    draft["module"]["deferred_outputs"] = [{"output": f"{TWO}/b/2#x"}]  # The list has nothing to compute there.
+    text = listed(SECTION, *LINES, replaces=[OLD], without=sentences("a", "b", "c/1"))
+    for scope, count in (((MIX,), 0), ((MIX, B), 1)):
+        reader = Files({**changed(explained, SPEC=program(*scope), LIST=text), **module_files(MIX, draft)})
+        assert len(refused(reader)) == count
+
+
+def test_a_sentence_excuses_nothing_once_the_list_is_closed(tree) -> None:
+    before = whole(tree)
+    said = listed(SECTION, *LINES, replaces=[OLD], without=sentences("a", "b", "c/1"))
+    before = changed(before, LIST=said, SPEC=program(MIX))
+    shut = changed(before, LIST=close(before), SPEC=program(MIX, B))
+    assert refused(shut) == []
+    draft = rule_file(A)
+    draft["module"]["deferred_outputs"] = [{"output": "rule_x"}]
+    (reason,) = refused(Files({**shut, **module_files(A, draft)}))
+    assert "leaves a part" in reason
+
+
+@pytest.mark.parametrize("change", [
+    {"asked": None}, {"asked": ""}, {"asked": ["x"]}, {"asked": None, "why": "x"}, {"withheld": "x"}, {"note": "x"},
+    {"report": None}, {"report": 1}, {"row": None}, {"row": "b/2"}, {"row": "c"}, {"row": "a/1"}, {"row": "z"},
+    {"program": None}, {"program": "us ca"}, {"program": "us-ca/snap/"},
+])  # fmt: skip
+def test_a_sentence_in_another_form_is_refused(change) -> None:
+    (entry,) = sentences("a")
+    assert tool.parse(LIST, listed(SECTION, *LINES, without=[entry])).without("us-ca/snap") == {"a"}
+    wrong = {key: value for key, value in {**entry, **change}.items() if value is not None}
+    with pytest.raises(tool.ListError, match="without"):
+        listed(SECTION, *LINES, without=[wrong])
+
+
+def test_the_sentences_are_a_list_and_each_stands_there_once() -> None:
+    for wrong in (sentences("a", "a"), ["a"], [None]):
+        with pytest.raises(tool.ListError, match="without"):
+            listed(SECTION, *LINES, without=wrong)
+    text = listed(SECTION, *LINES)
+    for wrong in ("without: {a: x}", "without: x", "without:"):
+        with pytest.raises(tool.ListError, match="without isn't a list"):
+            tool.parse(LIST, f"{text}{wrong}\n")
+
+
+def test_an_open_list_without_sentences_frees_nobody(explained) -> None:
+    text = listed(SECTION, *LINES, replaces=[OLD], without=sentences("a", "b", "c/1", name="us-az/snap"))
+    (reason,) = refused(changed(explained, SPEC=program(MIX, B), LIST=text))
+    assert "isn't closed" in reason
+
+
+@pytest.mark.parametrize("word", tool.REASONS)
+def test_the_overview_shows_each_sentence(explained, tmp_path, capsys, word) -> None:
+    text = listed(SECTION, *LINES, replaces=[OLD], without=sentences("a", word=word))
+    write_tree(changed(explained, LIST=text), tmp_path)
+    assert tool.main(["--root", str(tmp_path)]) == 0
+    assert f"us-ca/snap without a, {word}: It asks for that." in capsys.readouterr().out
+
+
+def test_make_keeps_the_sentences_of_the_lines_that_stay() -> None:
+    lines = ({"row": "d", "open": "?"}, {"row": "e", "open": "?"})
+    text = listed(OTHER, *lines, without=sentences("d", "e"))
+    assert tool.parse(OTHER_LIST, made("d", "f", text=text)).data["without"] == sentences("d")
+    assert "without" not in tool.parse(OTHER_LIST, made("f", text=text)).data
 
 
 def whole(tree: Files) -> Files:
@@ -871,11 +1023,14 @@ def random_tree(dice: random.Random) -> Files:
         names = [f"p{n}" for n in range(dice.randint(1, 3))]
         files[f"{tool.LISTS}/{folder}.yaml"] = listed(folder, *({"row": n, "file": n} for n in names))
         targets += [tool.target_of(f"{folder}/{name}") for name in (*names, "extra")]
+        if dice.random() < 0.6:
+            said = sentences(*(n for n in names if dice.random() < 0.8))
+            files[f"{tool.LISTS}/{folder}.yaml"] = listed(folder, *({"row": n, "file": n} for n in names), without=said)
     for target in targets:
         if dice.random() < 0.9:
             files.put(target, rule_file(target, *(t for t in targets if dice.random() < 0.12)))
     for path, section in tool.read_lists(files).items():
-        if dice.random() < 0.6:
+        if dice.random() < 0.5:
             files[path] = close(files, section.folder)
     for number in range(3):
         files[f"programs/us-az/p{number}.yaml"] = program(*dice.sample(targets, 2))
@@ -898,7 +1053,12 @@ def may_read(files: Files, scope: set[str]) -> bool:
         if more == scope:
             break
         scope = more
-    is_open = {t for i, one in enumerate(lists) if "closed" not in one for t in names[i]}
+    def answered(number: int) -> bool:  # Each line is read, or has a sentence for the one program of these trees.
+        said = {entry["row"] for entry in lists[number].get("without", ())}
+        home = f"us:{lists[number]['at'][len(tool.LISTS) + 4:-5]}"
+        return bool(said) and all(line["row"] in said or f"{home}/{line['file']}" in scope for line in lists[number]["lines"])
+
+    is_open = {t for i, one in enumerate(lists) if "closed" not in one and not answered(i) for t in names[i]}
     listed_sections = tuple(f"us:{one['at'][len(tool.LISTS) + 4 : -5]}/" for one in lists)
     on_a_list = {t for i in names for t in names[i]}
     if any(target.startswith(listed_sections) for target in scope - on_a_list):  # It cites only that section.
@@ -906,7 +1066,7 @@ def may_read(files: Files, scope: set[str]) -> bool:
     return not scope & is_open and all(years.module_path(target) in files for target in scope)
 
 
-@pytest.mark.parametrize("seed", range(150))
+@pytest.mark.parametrize("seed", range(250))
 def test_a_program_is_refused_exactly_when_something_behind_it_is_unfinished(seed) -> None:
     files = random_tree(random.Random(seed))
     found = tool.refusals(files, tool.read_lists(files))
@@ -928,6 +1088,7 @@ def test_one_more_open_list_never_frees_a_program(seed) -> None:
     opened = copy.deepcopy(lists)
     one = opened[dice.choice(sorted(opened))].data
     one.pop("closed", None)
+    one.pop("without", None)
     assert tool.refusals(files, lists).keys() <= tool.refusals(files, opened).keys()
 
 

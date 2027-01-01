@@ -187,7 +187,7 @@ A program goes by the name under `program`, not by its folder. It keeps an
 older file only if it lists that file itself or reaches it without passing
 through a closed section.
 Until the list closes, they cannot start reading a file of the section or
-anything that reads it. Check each import separately. Even after
+anything that reads it, except as described below. Check each import separately. Even after
 closure, only existing readers may use a file in `replaces`. No program
 may read that file alongside a new one from the list.
 
@@ -196,6 +196,39 @@ Keep release programs under `programs/`. Use `federal` and `state` in
 compositions. Tests-only programs may read finished files on open lists.
 Put them and assembler requests (`*.slot-map.yaml`) in
 `.axiom/composer/tests-only/` and mark each one `tests_only: true`.
+
+### A program that answers before a section is finished
+
+A program can read the files of an open list if the list says for every other
+line why the program may answer without it. The sentences stand under `without`:
+
+```yaml
+without:
+  - {program: us-xx/snap, row: c, after_the_calculation: The household still has to apply., report: rulespec-us#1}
+  - {program: us-xx/snap, row: f, asked: "`household_moved_away` asks for it.", report: rulespec-us#2}
+```
+
+Each line that is open or names a file needs one, unless the program reads that
+file. `row` is the row of a line, so one sentence can cover a whole paragraph
+only where the list has one line for it. `report` names the review of the
+sentence. One of four words says what kind of reason it is:
+
+| Word | Use it if | The reader asks |
+| --- | --- | --- |
+| `asked` | the program asks for what this paragraph decides | Which question is it, and does a yes or no have the effect that the paragraph has? |
+| `withheld` | whoever gives out the answer holds it back where this paragraph could change it | Where is it held back, and for everybody whom the paragraph is about? |
+| `after_the_calculation` | the paragraph is about what a household still has to do afterward: apply, hand in papers, be interviewed | Is it only that? |
+| `cannot_change_it` | the paragraph can't change who gets something from this program, or how much | Why not, in this State and in these months? |
+
+A paragraph that can change the status or the amount is `asked` or `withheld`.
+To say it beside the answer isn't enough.
+
+- The sentences have to be on main before the program reads the section.
+- They stay when a file lands. Once the program reads the file, take its sentence out.
+- Every file that the program reads, and everything behind it, has to be signed.
+  A part that one of them leaves open needs a sentence for its line, too.
+- They hold for the program of this name, in every year, and for no other one.
+- The list stays open. Closing still asks for the whole section.
 
 ### Review and close
 
