@@ -17,7 +17,7 @@ import tarfile
 import tempfile
 import tomllib
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -34,6 +34,7 @@ LISTS = ".axiom/open-sections"
 FORMAT = "axiom-open-section/v1"
 KINDS = ("file", "nothing", "elsewhere", "open")
 PART_273 = "us/regulations/7-cfr/273"
+PIN = ".axiom/toolchain.toml"
 SECTIONS = {f"{PART_273}/{n}": f"us/regulation/7/273/{n}" for n in (1, 2, 7, 8, 9, 10, 11, 24)}
 PART = re.compile(r"(?!us/)[A-Za-z0-9-]+(?:/[A-Za-z0-9-]+)*")  # A paragraph or a file below it: d/6/iii/A.
 HEAD = f"# What this whole section is, and which file holds each part: {SCRIPT}\n"
@@ -41,6 +42,11 @@ HEAD = f"# What this whole section is, and which file holds each part: {SCRIPT}\
 
 class ListError(ValueError):
     """A list doesn't have the form that this script reads."""
+
+
+def one_line(words: str) -> str:
+    """A name in a file can hold a line break, or a character that nobody sees."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in " ".join(words.split()))
 
 
 def target_of(path: str) -> str:
@@ -57,6 +63,24 @@ def nearest(row: str, rows: Iterable[str]) -> str | None:
     return next((name for name in above if name in rows), None)
 
 
+def loaded(tree_text: str | None, path: str, loader: type) -> Any:
+    """The YAML of a file. Whatever the parser says becomes one sentence with the path."""
+    try:
+        return yaml.load(tree_text or "", Loader=loader)
+    except Exception as error:  # A tag on a wrong value can give any error.
+        raise ListError(f"{path}: not readable as YAML ({one_line(str(error))})") from None
+
+
+def part(mapping: Mapping, key: str, kind: type, default: Any) -> Any:
+    """The value of a key, or the default if it is absent or empty. An empty value of another kind isn't absent."""
+    value = mapping.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, kind):
+        raise ListError(f"{key} needs a {'mapping' if kind is Mapping else 'list'}")
+    return value
+
+
 class Section(NamedTuple):
     folder: str  # us/regulations/7-cfr/273/9
     data: dict[str, Any]
@@ -68,6 +92,10 @@ class Section(NamedTuple):
     @property
     def lines(self) -> dict[str, dict[str, Any]]:
         return {line["row"]: line for line in self.data["lines"]}
+
+    @property
+    def open_rows(self) -> list[str]:
+        return [line["row"] for line in self.data["lines"] if "open" in line]
 
     @property
     def files(self) -> dict[str, str]:
@@ -89,12 +117,9 @@ def parse(path: str, text: str) -> Section:
 
     def need(right: Any, what: str) -> None:
         if not right:
-            raise ListError(f"{path}: {what}")
+            raise ListError(one_line(f"{path}: {what}"))
 
-    try:
-        data = yaml.load(text, Loader=years.builder._SpecLoader)
-    except (yaml.YAMLError, ValueError) as error:  # A day that no calendar has is a ValueError.
-        raise ListError(f"{path}: not readable as YAML ({error})") from None
+    data = loaded(text, path, years.builder._SpecLoader)
     need(isinstance(data, dict) and data.get("format") == FORMAT, f"the format isn't {FORMAT}")
     parts = {"format", "section", "rows", "replaces", "lines"}
     need(parts <= set(data) <= parts | {"closed"}, f"it needs {sorted(parts)} and may have closed")
@@ -103,18 +128,24 @@ def parse(path: str, text: str) -> Section:
     need(data["section"] == cited, f"section isn't {cited}")
     right = isinstance(data["rows"], dict) and set(data["rows"]) == {"release", "count", "paragraphs"}
     need(right, "rows needs release, count, paragraphs")
+    release, count = data["rows"]["release"], data["rows"]["count"]
+    need(isinstance(release, str) and release.strip(), "release must be text")
+    need(isinstance(count, int) and not isinstance(count, bool), "count must be a whole number")
     need(isinstance(data["rows"]["paragraphs"], str), "paragraphs must be text")
     stored = data["rows"]["paragraphs"].split()
-    need(len({*stored} - {"."}) == data["rows"]["count"], "count isn't the number of the paragraphs in rows")
+    need(len(stored) == len(set(stored)), "a paragraph stands twice in rows.paragraphs")
+    need(len({*stored} - {"."}) == count, "count isn't the number of the paragraphs in rows")
     need(isinstance(data["replaces"], list) and isinstance(data["lines"], list), "a part isn't a list")
     if "closed" in data:
         need(isinstance(data["closed"], dict) and set(data["closed"]) == {"report"}, "closed needs report")
+        report = data["closed"]["report"]
+        need(isinstance(report, str) and report.strip(), "closed.report must name the review of the whole section")
     seen = set()
-    for line in data["lines"]:
+    for number, line in enumerate(data["lines"], 1):
         valid = isinstance(line, dict) and all(
             v is True and "file" in line if k == "old" else isinstance(v, str) and v.strip() for k, v in line.items()
         )
-        need(valid and "row" in line, f"each line needs a row, text fields and old only as true on a file: {line}")
+        need(valid and "row" in line, f"each line needs a row, text fields and old only as true on a file (entry {number})")
         need(len(set(KINDS) & set(line)) == 1, f"line {line['row']} needs one of {', '.join(KINDS)}")
         need("elsewhere" not in line or "why" in line, f"line {line['row']} gives no reason (why)")
         need(set(line) <= {"row", "why", "old", *KINDS}, f"line {line['row']} has another key")
@@ -134,8 +165,15 @@ def parse(path: str, text: str) -> Section:
             f"Programs read {name} by name. Put it only under replaces, never on a line. "
             "Give new files other names, such as j/1.yaml beside j.yaml.",
         )
-    for name in data["replaces"]:
-        need(section_of(years.module_path(name)) == folder, f"replaces can name only files of {folder}, not {name}")
+    for number, name in enumerate(data["replaces"], 1):
+        need(isinstance(name, str) and MODULE.fullmatch(name), f"entry {number} under replaces isn't a name")
+        try:
+            home = section_of(years.module_path(name))
+        except (TypeError, ValueError):
+            raise ListError(f"{path}: {name!r} in replaces doesn't name a module") from None
+        valid = name == years.join_tool.module_id(name) and not name.endswith((".yaml", ".test"))
+        need(valid, f"{name!r} in replaces doesn't name a module")
+        need(home == folder, f"replaces can name only files of {folder}, not {name}")
     need(not files.keys() & set(data["replaces"]), "it replaces a file that it names itself")
     return found
 
@@ -147,14 +185,48 @@ def read_lists(tree: years.Tree) -> dict[str, Section]:
     return {path: parse(path, tree.text(path) or "") for path in paths}
 
 
+def shaped(payload: Any, path: str) -> Mapping:
+    """The rule file, if the parts that this check reads have their usual form."""
+    def need(right: bool, words: str) -> None:
+        if not right:
+            raise ListError(f"{path}: {words}")
+
+    def names(value: Any) -> bool:
+        return value is None or (isinstance(value, list) and all(isinstance(one, str) and one.strip() for one in value))
+
+    need(isinstance(payload, Mapping), "expected a mapping")
+    try:
+        module = part(payload, "module", Mapping, {})
+        source = part(module, "source_verification", Mapping, {})
+        deferred = part(module, "deferred_outputs", list, [])
+    except ListError as error:
+        raise ListError(f"{path}: {error}") from None
+    one = source.get("corpus_citation_path")
+    need(one is None or isinstance(one, str), "corpus_citation_path needs one path")
+    need(names(source.get("corpus_citation_paths")), "corpus_citation_paths needs a list of paths")
+    need(all(map(CITATION.fullmatch, cites(module))), "a citation needs the form us/regulation/7/273/9")
+    need(names(payload.get("imports")), "imports needs a list of names")
+    need(payload.get("extends") is None or names([payload["extends"]]), "extends needs one name")
+    good = all(isinstance(x, Mapping) and names([x.get("output")]) for x in deferred)
+    need(good, "deferred_outputs needs a list, each entry with an output")
+    return payload
+
+
 def reads(modules: Mapping, name: str) -> list[str] | None:
     """The files that a rule file imports or extends; None if no rule file has this name."""
-    if name.endswith(".test"):  # x.test.yaml is the test of x, whatever it holds.
+    if name.endswith(".test") or not MODULE.fullmatch(name):  # x.test.yaml is the test of x, whatever it holds.
+        return None
+    try:
+        path = years.module_path(name)
+    except ValueError:
         return None
     try:
         module = modules[name]
-    except ValueError:
+    except years.YearsError:
         return None
+    except Exception:  # Say it in one sentence.
+        module = loaded(modules.tree.text(path), path, years._LOADER)
+    module = shaped(module, path)
     named = list(module.get("imports") or ())
     if module.get("extends"):
         named.append(module["extends"])
@@ -162,15 +234,22 @@ def reads(modules: Mapping, name: str) -> list[str] | None:
 
 
 def module_of(tree: years.Tree, path: str) -> Mapping:
-    file = yaml.load(tree.text(path) or "", years._LOADER)
-    return (file.get("module") if isinstance(file, dict) else None) or {}
+    text = tree.text(path)
+    return {} if text is None else shaped(loaded(text, path, years._LOADER), path).get("module") or {}
+
+
+# Where the law holds, the kind of document, and at least one more part.
+CITATION = re.compile(r"us(-[a-z]+)?/[a-z]+(/[A-Za-z0-9_.: -]+)+")
+PROGRAM = re.compile(r"[\w.-]+(/[\w.-]+)*")
+MODULE = re.compile(r"[ -~]+")  # Nothing else can be a path here.
 
 
 def cites(module: Mapping) -> set[str]:
     """The paragraphs that a rule file names as its source; 9(c)(4) is the same as 9/c/4."""
     source = module.get("source_verification") or {}
     named = {source.get("corpus_citation_path"), *(source.get("corpus_citation_paths") or ())} - {None}
-    return {re.sub(r"\(([^()]+)\)", r"/\1", str(one)) for one in named}
+    split = (re.sub(r"\(([^()]+)\)", r"/\1", one).split("/") for one in named)
+    return {"/".join(filter(None, map(str.strip, steps))) for steps in split}
 
 
 def open_citations(lists: Iterable[Section]) -> set[str]:
@@ -183,13 +262,22 @@ def only_about(module: Mapping, active: set[str]) -> str:
     return " and ".join(sorted(homes)) if None not in homes else ""
 
 
-def behind(roots: Iterable[str], modules: Mapping, lists: Iterable[Section]) -> dict[str, str | None]:
-    """Trace shortest paths from roots, expanding closed sections as a whole."""
-    whole = {name: section for section in lists if section.closed for name in section.files}
+def home_of(name: str) -> str | None:
+    """The section of a module name."""
+    return section_of(name.replace(":", "/", 1) + ".yaml")
+
+
+def behind(
+    roots: Iterable[str], modules: Mapping, lists: Iterable[Section], stop: Callable[[str], Any] = lambda name: False
+) -> dict[str, str | None]:
+    """Trace shortest paths from roots, expanding each supplied section as a whole. Name a file that ``stop`` accepts, and go no further."""
+    whole = {name: section for section in lists for name in section.files}
     found: dict[str, str | None] = dict.fromkeys(map(years.join_tool.module_id, roots))
     pending = deque(found)
     while pending:
         at = pending.popleft()
+        if stop(at):
+            continue
         for name in (*(reads(modules, at) or ()), *(whole[at].files if at in whole else ())):
             if name not in found:
                 found[name] = at
@@ -202,6 +290,15 @@ def way(found: Mapping[str, str | None], name: str) -> str:
     while (above := found[steps[-1]]) is not None:
         steps.append(above)
     return " -> ".join(reversed(steps))
+
+
+def unsigned(tree: years.Tree, name: str) -> str:
+    """Why a file doesn't count as signed; empty if a manifest records it."""
+    try:
+        years.require_signed(tree, name)
+    except years.YearsError as error:
+        return str(error)
+    return ""
 
 
 def missing(tree: years.Tree, section: Section) -> list[str]:
@@ -229,13 +326,18 @@ def section_of(path: str) -> str | None:
     return next((folder for folder in SECTIONS if path.startswith(folder + "/") or path == folder + ".yaml"), None)
 
 
-def program_roots(payload: Mapping) -> tuple[str, ...]:
+def program_roots(payload: Mapping, path: str = "program") -> tuple[str, ...]:
     """The modules that a program file lists, as the build reads them."""
-    scopes = {str(key).strip(): items for key, items in payload["scope"].items()}
+    scopes = {}
+    for key, items in payload["scope"].items():
+        if not isinstance(key, str):
+            raise ListError(f"{path}: a key under scope isn't text")
+        if not isinstance(items, list) or not all(isinstance(item, str) and item.strip() for item in items):
+            raise ListError(one_line(f"{path}: scope.{key} needs a list of names"))
+        scopes[str(key).strip()] = tuple(item.strip() for item in items)
     if extra := scopes.keys() - {"federal", "state"}:
-        raise ListError(f"{payload['program']}: unexpected scope keys {sorted(extra)}")
-    roots = {key: tuple(item.strip() for item in items) for key, items in scopes.items()}
-    spec = SimpleNamespace(program=payload["program"].strip(), import_scopes=lambda: roots)
+        raise ListError(f"{path}: unexpected scope keys {sorted(extra)}")
+    spec = SimpleNamespace(program=payload["program"].strip(), import_scopes=lambda: scopes)
     return years.builder.spec_import_roots(spec)
 
 
@@ -250,12 +352,9 @@ def programs(tree: years.Tree, bench: bool = False) -> dict[str, dict]:
     """Read one directory. Only marked programs and assembler requests belong on the test bench."""
     found = {}
     for path in tree.under(BENCH if bench else "programs"):
-        if path.endswith(("/.DS_Store", ".test.yaml")):
+        if path.endswith(("/.DS_Store", ".test.yaml")) or (not bench and not path.endswith(".yaml")):
             continue
-        try:
-            spec = yaml.load(tree.text(path) or "", Loader=years.builder._SpecLoader)
-        except (ValueError, yaml.YAMLError) as error:
-            raise ListError(f"{path}: {error}") from None
+        spec = loaded(tree.text(path), path, years.builder._SpecLoader)
         if not isinstance(spec, dict):
             raise ListError(f"{path}: expected a program mapping")
         if bench:
@@ -265,63 +364,114 @@ def programs(tree: years.Tree, bench: bool = False) -> dict[str, dict]:
                 continue
         allowed = PROGRAM_KEYS | ({"tests_only"} if bench else set())
         if extra := spec.keys() - allowed:
-            raise ListError(f"{path}: unexpected program keys {sorted(map(str, extra))}. Only {BENCH} allows tests_only.")
-        if "program" not in spec:
-            raise ListError(f"{path}: missing program")
+            shown = sorted(key if isinstance(key, str) else "(not text)" for key in extra)
+            raise ListError(f"{path}: unexpected program keys {shown}. Only {BENCH} allows tests_only.")
+        if not isinstance(spec.get("program"), str) or not PROGRAM.fullmatch(spec["program"].strip()):
+            raise ListError(f"{path}: program needs a name")
+        outputs = spec.get("outputs", [])
+        if not isinstance(outputs, list) or not all(isinstance(one, str) and one.strip() for one in outputs):
+            raise ListError(f"{path}: outputs needs a list of names")
         found[path] = spec
     return found
+
+
+def unfinished(tree: years.Tree, section: Section) -> str:
+    """Why the files of a list aren't the whole section; empty if they are."""
+    if gone := missing(tree, section):
+        return f"still missing: {some(gone)}"
+    return f"line {rows[0]} is still open" if (rows := section.open_rows) else ""
+
+
+class Reading:
+    """The one rule for programs and for closing a list: everything that somebody reads has to be finished."""
+
+    def __init__(self, tree: years.Tree, lists: Mapping[str, Section], modules: Mapping, *, bench: bool = False) -> None:
+        self.tree, self.modules, self.bench = tree, modules, bench
+        self.listed = {section.folder: section for section in lists.values()}
+        self.of = {name: section for section in lists.values() for name in section.files}
+        self.replaced = {name: section.path for section in lists.values() for name in section.data["replaces"]}
+        self.left = {section.path: unfinished(tree, section) for section in lists.values()}
+        self.shut = [] if bench else [section for section in lists.values() if section.closed]
+        self.active = open_citations(  # A closed section counts here while its files are there, signed and fitting.
+            s for s in lists.values() if s.closed and not self.left[s.path] and fits(tree, s)
+        )
+        self.about: dict[str, str] = {}
+
+    def look(self, roots: Iterable[str], keeps: Iterable[str] = ()) -> tuple[dict[str, str | None], dict[str, tuple[str, str]]]:
+        """The way to every file, and what isn't finished: file or list -> the file where it shows, and why.
+
+        The walk goes through every file. ``keeps`` are the older files that this reader has on main.
+        """
+        found = behind(roots, self.modules, self.shut)
+        read = [section for section in self.shut if not section.files.keys().isdisjoint(found)]
+        own = {name for section in read for name in section.files}
+        signed = behind(own, self.modules, self.shut)
+        keeps = {name for name in keeps if name in found}
+        if keeps:  # Only on a way of its own, past the closed sections.
+            keeps &= behind(roots, self.modules, (), own.__contains__).keys()
+        why: dict[str, tuple[str, str]] = {}
+        for name in found:
+            if problem := next(self.problems(name, read, name in signed, name in keeps), None):
+                why.setdefault(problem[0], (name, problem[1]))
+        return found, why
+
+    def there(self, name: str) -> bool:
+        try:
+            return not name.endswith(".test") and self.tree.text(years.module_path(name)) is not None
+        except ValueError:
+            return False
+
+    def problems(self, name: str, read: list[Section], signed: bool, keeps: bool) -> Iterable[tuple[str, str]]:
+        section, home = self.of.get(name), home_of(name)
+        if section and years.module_path(name) in section.old:
+            yield name, "this file is still marked old"
+        if section and not self.bench and (not section.closed or self.left[section.path]):
+            word = "whole any more" if section.closed else "closed"
+            yield section.path, f"{section.path} isn't {word} ({self.left[section.path] or 'all its files are there'})"
+        if reads(self.modules, name) is None:
+            yield name, f"{years.module_path(name)} holds no rules" if self.there(name) else "no rule file has this name"
+            return
+        module = self.modules[name].get("module") or {}
+        if name in self.replaced:
+            if not keeps:
+                yield name, f"only its existing programs on main may read this file, and {self.replaced[name]} replaces it"
+        elif home and home not in self.listed:
+            if not keeps:
+                yield name, "only its existing programs on main may read this file, and no list names it"
+        elif home and not section:
+            yield name, f"{self.listed[home].path} doesn't name it"
+        if section:
+            yield from ((name, reason) for reason in unfit(self.tree, section, [years.module_path(name)]))
+        elif signed and (reason := unsigned(self.tree, name)):
+            yield name, reason
+        for other in read:
+            if other is not section:
+                yield from ((name, reason) for reason in left_open(module, name, other))
+        if name not in self.about:
+            self.about[name] = only_about(module, self.active - {SECTIONS.get(home)})
+        if self.about[name]:
+            yield name, f"it cites only {self.about[name]} outside the list"
 
 
 def refusals(
     tree: years.Tree, lists: Mapping[str, Section], modules: Mapping | None = None, *, bench: bool = False
 ) -> dict[str, list[str]]:
-    """Program file -> why it can't go out yet, one sentence for each list or missing file."""
+    """Program file -> why it can't go out yet. A list, program or rule file of a wrong form raises a ListError."""
     modules = years.Modules(tree) if modules is None else modules
-    of = {name: section for section in lists.values() for name in section.files}
-    replaced = {name for section in lists.values() for name in section.data["replaces"]}
-    listed = {section.folder: section for section in lists.values()}
-    active = open_citations(lists.values())
-    unnamed: dict[str, str] = {}
-    left = {path: missing(tree, section) for path, section in lists.items()}
+    reading = Reading(tree, lists, modules, bench=bench)
     refused: dict[str, list[str]] = {}
     for spec, payload in programs(tree, bench).items():
-        roots = program_roots(payload) if isinstance(payload.get("scope"), dict) else ()
+        roots = program_roots(payload, spec) if isinstance(payload.get("scope"), dict) else ()
         if not roots:  # The composer would look for the names of the outputs in every file.
             refused[spec] = [f"{spec} lists no file, so it doesn't say what it reads."]
             continue
-        program = spec.removeprefix("programs/").rsplit("/", 1)[0]
-        existing = {f"{target_of(PART_273)}/{part}" for part, readers in READERS.items() if program in readers}
-        found = behind(roots, modules, () if bench else lists.values())
-        why: dict[str, str] = {}
-        for name in found:
-            section = of.get(name)
-            home = section_of(name.replace(":", "/", 1) + ".yaml")
-            if section and years.module_path(name) in section.old:
-                key, reason = name, "this file is still marked old"
-            elif section and not bench and (not section.closed or left[section.path]):
-                gone = left[section.path]
-                state = f"still missing: {some(gone)}" if gone else "all its files are there"
-                word = "whole any more" if section.closed else "closed"
-                key, reason = section.path, f"{section.path} isn't {word} ({state})"
-            elif reads(modules, name) is None:
-                key, reason = name, "no rule file has this name"
-            elif name in replaced or (home and home not in listed):
-                if name in existing:
-                    continue
-                key, reason = name, "only its existing programs on main may read this file"
-            elif home in listed and not section:
-                key, reason = name, f"{listed[home].path} doesn't name it"
-            elif section:
-                continue
-            else:
-                if name not in unnamed:
-                    unnamed[name] = only_about(modules[name].get("module") or {}, active)
-                if not unnamed[name]:
-                    continue
-                key, reason = name, f"it cites only {unnamed[name]} outside the list"
-            why.setdefault(key, f"{spec} can't read {name} yet: {reason}. The way there: {way(found, name)}.")
-        if not bench and replaced.intersection(found) and of.keys() & found.keys():
-            found = behind(roots, modules, ())
+        program = payload["program"].strip()  # The composer goes by this name, not by the folder.
+        existing = [f"{target_of(PART_273)}/{part}" for part, readers in READERS.items() if program in readers]
+        found, problems = reading.look(roots, existing)
+        why = {
+            key: f"{spec} can't read {name} yet: {reason}. The way there: {way(found, name)}."
+            for key, (name, reason) in problems.items()
+        }
         for section in lists.values():
             new = next((n for n in section.files if n in found), None)
             old = next((name for name in section.data["replaces"] if name in found), None)
@@ -335,46 +485,96 @@ def refusals(
     return refused
 
 
+def stopped(tree: years.Tree, versions: Iterable[Mapping[str, Section]], modules: Mapping) -> list[str]:
+    """What speaks against the programs of a tree under each of these versions of the lists."""
+    return [
+        reason
+        for lists in versions
+        for bench in (False, True)
+        for reasons in refusals(tree, lists, modules, bench=bench).values()
+        for reason in reasons
+    ]
+
+
+def shut_too(section: Section) -> Section:
+    return section._replace(data={**section.data, "closed": section.closed or {"report": "now"}})
+
+
+class Proposed:
+    """A tree in which one file has another text."""
+
+    def __init__(self, tree: years.Tree, path: str, text: str) -> None:
+        self.tree, self.path, self.new = tree, path, text
+
+    def text(self, path: str) -> str | None:
+        return self.new if path == self.path else self.tree.text(path)
+
+    def under(self, folder: str) -> list[str]:
+        return self.tree.under(folder)
+
+
+def pinned_release(tree: years.Tree) -> str:
+    try:
+        return tomllib.loads(tree.text(PIN) or "")["toolchain"]["axiom_corpus_release"]
+    except (ValueError, KeyError, TypeError, RecursionError) as error:
+        raise ListError(f"{PIN} names no axiom_corpus_release: {error}") from None
+
+
 def not_whole(tree: years.Tree, section: Section, *, closing: bool = True) -> list[str]:
     """Why a list can't be closed with the files of ``tree``."""
-    found = [f"{path} isn't there yet" for path in missing(tree, section)]
-    found += [f"line {row} is still open" for row, line in section.lines.items() if "open" in line]
+    gone = missing(tree, section)
+    found = [f"{path} isn't there yet" for path in gone]
+    found += [f"line {row} is still open" for row in section.open_rows]
+    own = unfit(tree, section, [path for path in section.files.values() if path not in gone])
+    said = section.files if found or own else ()  # Its own files have their sentences already.
     if closing:
-        pinned = tomllib.loads(tree.text(".axiom/toolchain.toml") or "")["toolchain"]["axiom_corpus_release"]
+        pinned = pinned_release(tree)
         if section.data["rows"]["release"] != pinned:
             found.append(f"its rows are from {section.data['rows']['release']}. The pin is {pinned}, run make first")
-        imports = behind(section.files, years.Modules(tree), ())
-        for other in read_lists(tree).values():
-            for name in other.data["replaces"]:
-                if name in imports:
-                    found.append(f"{way(imports, name)} reads a file that {other.path} replaces")
-    return [f"{section.path}: {reason}" for reason in found] or unfit(tree, section, section.files.values())
+        # Sections that read each other close one by one, so a whole one counts as closed.
+        lists = {path: one if unfinished(tree, one) else shut_too(one) for path, one in read_lists(tree).items()}
+        lists[section.path] = shut_too(section)
+        ways, problems = Reading(tree, lists, years.Modules(tree)).look(section.files)
+        found += [f"{way(ways, name)}: {reason}" for name, reason in problems.values() if name not in said]
+    return [f"{section.path}: {reason}" for reason in found] + own
+
+
+def left_open(module: Mapping, name: str, section: Section, here: str | None = None) -> list[str]:
+    """The outputs of a section that a file leaves to others, and that no other file of the list gives. ``here`` is its own name there."""
+    found, home, lines = [], target_of(section.folder), section.lines
+    for item in module.get("deferred_outputs") or ():
+        target = years.join_tool.module_id(str(item["output"]))
+        inside = target == home or target.startswith(home + "/")
+        if not inside and ("/" in target or here is None):
+            continue
+        row = nearest(target.removeprefix(home + "/"), lines) if inside else None
+        if lines.get(row, {}).get("file", here) == here:
+            found.append(f"{years.module_path(name)} leaves a part of this section open: {item['output']}")
+    return found
 
 
 def unfit(tree: years.Tree, section: Section, paths: Iterable[str]) -> list[str]:
     """Which of these files a closed list can't have."""
     found, whole, lines = [], section.data["section"], section.lines
-    home = target_of(section.folder)
-    for name, path in section.files.items():
-        if path not in paths:
-            continue
-        try:
-            years.require_signed(tree, name)
-        except years.YearsError as error:
-            found.append(str(error))
+    for path in paths:
+        name = target_of(path)
+        if problem := unsigned(tree, name):
+            found.append(problem)
         module, here = module_of(tree, path), path[len(section.folder) + 1 : -5]
         cited = {one[len(whole) + 1 :] or "." for one in cites(module) if f"{one}/".startswith(f"{whole}/")}
         for row, line in lines.items():
             if line.get("file") == here and not (nearest(row, cited) or "why" in line):
                 found.append(f"{path} doesn't cite its paragraph, {row}, and the line doesn't say why")
-        for item in module.get("deferred_outputs") or ():
-            target = years.join_tool.module_id(str(item["output"]))
-            if "/" in target and target != home and not target.startswith(home + "/"):
-                continue
-            row = nearest(target.removeprefix(home + "/"), lines) if "/" in target else None
-            if lines.get(row, {}).get("file", here) == here:
-                found.append(f"{path} leaves a part of this section open: {item['output']}")
+        found += left_open(module, name, section, here)
     return [f"{section.path}: {reason}" for reason in found]
+
+
+def fits(tree: years.Tree, section: Section) -> bool:
+    """Whether every file of the list can stay on it. Who needs a file of a wrong form gets the sentence about it elsewhere."""
+    try:
+        return not unfit(tree, section, section.files.values())
+    except ValueError:  # Also a file that isn't text.
+        return False
 
 
 def list_problems(was: Section, now: Section | None) -> list[str]:
@@ -471,10 +671,8 @@ def findings(before: years.Tree, head: years.Tree) -> list[str]:
     # An open list must name a file before it lands. A closed list changes with its files.
     prior = {p: new.get(p, s) if s.closed else s for p, s in old.items()}
     found += new_parts(before, head, prior, new)
-    for lists in [new] if new == prior else [new, prior]:
-        for bench in (False, True):
-            found += [reason for reasons in refusals(head, lists, modules, bench=bench).values() for reason in reasons]
-    return list(dict.fromkeys(found))
+    found += stopped(head, [new] if new == prior else [new, prior], modules)
+    return list(dict.fromkeys(map(one_line, found)))
 
 
 def findings_by_base(root: Path, base: str, head: years.Tree) -> list[str]:
@@ -498,7 +696,11 @@ def written(folder: str, data: Mapping[str, Any]) -> str:
     """The list as text, always in the same form: one line of the file for each line of the list."""
 
     def flow(value: Any) -> str:
-        return yaml.safe_dump([value], default_flow_style=True, sort_keys=False, width=10**6, allow_unicode=True)[1:-2]
+        for plain in (True, False):  # Some characters that nobody sees survive only as an escape.
+            text = yaml.safe_dump([value], default_flow_style=True, sort_keys=False, width=10**6, allow_unicode=plain)
+            if yaml.safe_load(text) == [value]:
+                break
+        return text[1:-2]
 
     text = HEAD
     for key, value in data.items():
@@ -513,7 +715,7 @@ def written(folder: str, data: Mapping[str, Any]) -> str:
 
 def read_release(root: Path, corpus: Path, section: str) -> tuple[str, dict[str, dict]]:
     """Verify the pinned object and every US regulation file before parsing any row."""
-    source = root / ".axiom/toolchain.toml"
+    source = root / PIN
     try:
         pin = tomllib.loads(source.read_text(encoding="utf-8"))["toolchain"]
         name, sha = pin["axiom_corpus_release"], pin["axiom_corpus_release_content_sha256"]
@@ -538,12 +740,15 @@ def read_release(root: Path, corpus: Path, section: str) -> tuple[str, dict[str,
                 if path == section or path.startswith(section + "/"):
                     if path in rows:
                         raise ListError(f"{source}:{number} repeats {path}")
+                    if not isinstance(row.get("body"), str | None):
+                        raise ListError(f"{source}:{number}: the body of {path} needs text")
                     rows[path] = row
         if section not in rows:
             raise ListError(f"{name} has no row for {section}")
         return name, dict(sorted(rows.items(), key=lambda pair: pair[1].get("ordinal") or 0))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise ListError(f"Cannot read {source}: {error}") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        words = str(error)
+        raise ListError(one_line(words if str(source) in words else f"Cannot read {source}: {words}")) from None
 
 
 def outside_text(rows: Mapping[str, dict], section: str) -> bool:
@@ -622,14 +827,19 @@ def main(argv: list[str] | None = None) -> int:
             text = make(folder, args.section, release, rows, outside_text(rows, args.section), text)
         else:
             section = parse(path, text or "")
-            if section.closed or (found := not_whole(tree, section)):
-                raise ListError("\n".join(["it is closed already"] if section.closed else found))
+            if section.closed:
+                raise ListError("it is closed already")
+            text = written(folder, {**section.data, "closed": {"report": args.report}})
+            after = Proposed(tree, path, text)  # Ask what check will ask.
+            found = not_whole(after, parse(path, text))
+            found += stopped(after, [read_lists(after), read_lists(tree)], years.Modules(after))
+            if found:
+                raise ListError("\n".join(map(one_line, dict.fromkeys(found))))
             if args.corpus or (args.root / "releases").is_dir():
                 cited = section.data["section"]
                 release, rows = read_release(args.root, args.corpus or args.root, cited)
                 if section.data["rows"]["paragraphs"].split() != paragraph_order(cited, rows, outside_text(rows, cited)):
                     raise ListError(f"The paragraphs differ from {release}, run make first")
-            text = written(folder, {**section.data, "closed": {"report": args.report}})
     except (OSError, ValueError, TypeError) as error:
         raise SystemExit(f"Nothing was written. {error}") from None
     (args.root / path).parent.mkdir(parents=True, exist_ok=True)
