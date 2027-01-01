@@ -21,8 +21,9 @@ the manifest's signature, nor OLD's manifest. It writes no formula and no progra
 the copy of this script that the base has. ``axiom-encode``'s check of program files
 asks the same with ``--check BASE HEAD``. A new series entry is derived again from the
 change's own two files, and refused if one byte differs. A changed program file is
-refused, because the guard has no check for one yet. In both cases main's last change of
-the file may be undone, but no file may be taken away.
+refused, unless it is an assembled one: the required check ``verify-program.yml`` writes
+that again. Main's last change of a file may be undone, but a file may be taken away
+only if an assembled program takes its place, or together with its own request.
 """
 
 from __future__ import annotations
@@ -495,7 +496,7 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
     found: list[str] = []
     for path in judged:
         try:
-            if not _undoes_the_last_change(before, head, path):
+            if not (_undoes_the_last_change(before, head, path) or _is_verified(before, head, path, judged)):
                 found += _series_problems(before, head) if path == SERIES else [f"{path}: {NO_WAY}"]
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
             found.append(f"{path}: {error}")
@@ -503,9 +504,28 @@ def problems(root: Path, base: str, head: Tree) -> list[str]:
 
 
 NO_WAY = (
-    "this guard has no check for a program file yet. So no change passes, "
-    "only undoing main's last change of that file, and never taking the file away"
+    "nobody writes, changes or removes a program file by hand. `axiom-encode programs assemble` "
+    "writes it from a request. Main's last change of the file may be undone"
 )
+
+
+def _assembled(tree: Tree, path: str) -> bool:
+    return base_tool.is_assembled(path, tree.text(path), tree.text(base_tool.request_of(path)))
+
+
+def _is_verified(before: Commit, head: Tree, path: str, judged: Iterable[str]) -> bool:
+    """Whether ``verify-program.yml`` decides about this file instead of the guard.
+
+    It writes an assembled program again. Such a program may go again with its request.
+    A program by hand may go if a new assembled one comes into the same folder.
+    """
+    if head.text(path) is not None:
+        return _assembled(head, path)
+    if _assembled(before, path):
+        return head.text(base_tool.request_of(path)) is None
+    folder = PurePosixPath(path).parent
+    beside = [other for other in judged if PurePosixPath(other).parent == folder]
+    return any(before.text(other) is None and _assembled(head, other) for other in beside)
 
 
 def _undoes_the_last_change(before: Commit, head: Tree, path: str) -> bool:

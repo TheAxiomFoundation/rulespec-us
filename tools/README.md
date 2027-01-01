@@ -113,11 +113,20 @@ too, with a version that starts in one of the two years, it says so and writes n
 It doesn't look for a second file with a rule that only the later file has.
 
 `tests/test_program_years_guard.py` derives each new entry again for the pull request
-that brings it, and refuses it if one byte differs. It refuses every change to a program
-file, because it has no check for one yet. That holds for the tariff schedule too:
+that brings it, and refuses it if one byte differs. It also refuses every change to a
+program file by hand. That holds for the tariff schedule too:
 `tools/generate_schedule_compositions.py` writes its programs and can compare them
 (`--check`), but the guard doesn't ask it. In both cases, main's last change of the
 file may be undone. Taking a file away is refused, also if that change had added it.
+
+**Assembled programs** are judged by the required check `verify-program.yml`, not by this
+guard. `axiom-encode programs assemble` writes such a program from a request under
+`.axiom/composer/`, and the check writes it again and compares it (axiom-encode,
+`docs/program-file-check.md`). The guard steps back if the program's first line says so,
+and if the request beside it names this file and has the sha256 that the file gives. An
+assembled program may go again together with its request. A program by hand may go in the
+change that brings an assembled one into the same folder. `provision_rooted_check.py`
+doesn't count the entries of an assembled program either.
 
 A series has two periods so far. For a third one the script needs a further step.
 

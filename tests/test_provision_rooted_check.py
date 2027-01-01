@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -245,6 +246,43 @@ def test_a_raised_transformation_count_fails(repo):
     repo.write(PROGRAM, _program(3))
     assert repo.problems() == [f"{PROGRAM}: 3 transformation(s) and auto-gated output(s); the base has 2. "
                                "A count may fall; it may not rise."]
+
+
+def _assembled(transformations: int, program: str, more: str = "") -> tuple[str, str]:
+    """A request and the program that the composer's script writes from it."""
+    request = f"program: us-zz/snap\nprogram_file: {program}\n{more}"
+    digest = hashlib.sha256(request.encode()).hexdigest()
+    head = f"{check.ASSEMBLED}schema v3.\n# Generator: x\n# Slot map sha256: {digest}\n"
+    return request, head + _program(transformations)
+
+
+def test_an_assembled_program_is_not_counted(repo):
+    request, text = _assembled(3, PROGRAM)
+    repo.write(PROGRAM, text)
+    assert len(repo.problems()) == 1  # Without its request it is.
+    repo.write(check.request_of(PROGRAM), request)
+    assert repo.problems() == []
+    repo.write(check.request_of(PROGRAM), request + "until: x\n")
+    assert len(repo.problems()) == 1
+
+
+@pytest.mark.parametrize(
+    "request_text", ["- x\n", "a: [\n", "x\n", "a: 1\n", "<<: {program_file: p}\n", "program_file: [p]\n"]
+)
+def test_a_request_that_does_not_name_the_program_changes_nothing(request_text):
+    digest = hashlib.sha256(request_text.encode()).hexdigest()
+    text = f"{check.ASSEMBLED}schema v3.\n# Slot map sha256: {digest}\n{_program(3)}"
+    assert not check.is_assembled(PROGRAM, text, request_text)
+
+
+def test_only_a_program_file_with_its_own_request_is_assembled():
+    request, text = _assembled(3, PROGRAM)
+    assert check.is_assembled(PROGRAM, text, request)
+    assert not check.is_assembled(PROGRAM, None, request)
+    assert not check.is_assembled("programs/us-zz/snap/other.yaml", text, request)
+    assert not check.is_assembled("us-zz/policies/a.yaml", *reversed(_assembled(3, "us-zz/policies/a.yaml")))
+    # The sha256 stands at the top, not somewhere in the file.
+    assert not check.is_assembled(PROGRAM, text.replace("# Slot", "# x\n# x\n# x\n# Slot"), request)
 
 
 def test_auto_gate_outputs_count_as_emitted_rules(repo):
