@@ -183,6 +183,9 @@ section reads is finished. For each `file` in `lines`, remove the list path’s
 `/<file>.yaml`. `replaces` holds older module names, including whole sections.
 
 Programs for people can keep reading the files they read on main today.
+A program goes by the name under `program`, not by its folder. It keeps an
+older file only if it lists that file itself or reaches it without passing
+through a closed section.
 Until the list closes, they cannot start reading a file of the section or
 anything that reads it. Check each import separately. Even after
 closure, only existing readers may use a file in `replaces`. No program
@@ -206,14 +209,26 @@ in this section, another line must assign the row to a different file.
 A bare output name belongs to this section. Have an independent reader
 review the whole section and everything it reads. Land the closing alone.
 
-With `--corpus`, `close` checks the listed paragraphs against the pinned release.
+Always give `close` the pinned release with `--corpus`: it compares the list’s
+paragraphs with the law text. The check of a pull request has no law text and
+compares only the release’s name. Apart from that, both ask the same questions.
 
 ```bash
 python tools/open_sections.py close us/regulations/7-cfr/273/9 \
   --report rulespec-us#1 --corpus RELEASE_FOLDER
 ```
 
-Keep the list closed when the law changes. Add a new paragraph’s line
+Closing asks for finished files on every way from the section: signed, on
+their lists, with no part left open. A section can close before another whole
+section that it reads. If a file of the section cites only other sections, at
+least one of them has to be whole. Everywhere else, one of them has to be closed
+and whole: for a file outside every list that cites only such sections, and for
+every program that reads a file like that, tests-only programs too.
+
+After closing, a change to a file of the section has to leave the section
+whole. What the section reads elsewhere may change. No program for people can
+read the section while anything behind it isn't finished, and every pull request
+checks that for every program. A tests-only program may read an open list. Keep the list closed when the law changes. Add a new paragraph’s line
 and its signed file in the same pull request.
 
 ## Check the January 2026 Colorado SNAP direct output
