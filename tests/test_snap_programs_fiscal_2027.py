@@ -5,6 +5,10 @@ lists USDA's pages for fiscal 2027, and the build joins the two years by date
 (tools/dated_rule_join.py). So September 2026 gets the fiscal 2026 amounts and
 October 2026 the new ones. The other States don't yet: see ``WAITING``.
 
+A program whose answers have a last day is another kind (``ENDS``). It has the pages
+of its own months and of no other year, so nothing is joined, and it never waits.
+Its households aren't tested here.
+
 New York's program is ready for the new year and waits only for the validator.
 Its households are tested here as if its file listed the pages: see ``TESTED``.
 
@@ -30,6 +34,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_program_months import days_of
 from test_snap_fiscal_year_join import COLA, MONTHS, builder, engine, join  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +56,9 @@ WAITING = {
         "us-al", "us-fl", "us-ga", "us-ma", "us-nc", "us-sc", "us-tn",
     },
 }
-CURRENT = sorted(set(SPECS) - set().union(*WAITING.values()))
+# The States whose program has a last day -> its first and last day.
+ENDS = {state: days for state, path in SPECS.items() if (days := days_of(yaml.safe_load(path.read_text())))}
+CURRENT = sorted(set(SPECS) - set(ENDS) - set().union(*WAITING.values()))
 # The States with households below. A State that waits is built as its program
 # will be: its file with the new years' pages added.
 TESTED = sorted({*CURRENT, "us-ny"})
@@ -112,7 +119,8 @@ def test_every_snap_program_reaches_every_year_of_the_series_or_waits() -> None:
     """Fails when a year joins the series and a SNAP program doesn't list it.
 
     It also fails when a State in ``WAITING`` lists a page of a new year, so
-    neither exception can outlive its reason.
+    neither exception can outlive its reason. A program with a last day lists
+    pages of every year that it answers for, and of no other one.
     """
     assert len(SPECS) >= 11
     assert CURRENT, "no program is current"
@@ -135,8 +143,31 @@ def test_every_snap_program_reaches_every_year_of_the_series_or_waits() -> None:
     assert not missing, f"add these modules to the program's federal scope: {missing}"
     for reason, states in WAITING.items():
         assert states <= set(SPECS), reason
-        listed = {state: sorted(newer & reached[state]) for state in sorted(states) if newer & reached[state]}
+        waiting = sorted(states - set(ENDS))
+        listed = {state: sorted(newer & reached[state]) for state in waiting if newer & reached[state]}
         assert not listed, f"these States wait because {reason}; take them out of WAITING: {listed}"
+    wrong = [fault for state, days in ENDS.items() for fault in wrong_years(*days, reached[state])]
+    assert not wrong, wrong
+
+
+def wrong_years(first: str, last: str, reached: set[str]) -> list[str]:
+    """The years of ``COLA`` whose pages don't fit a program that answers from ``first`` to ``last``."""
+    found = []
+    for period in COLA.periods:
+        answers = first <= str(period.end) and str(period.start) <= last
+        if answers != bool(reached & set(period.modules)):
+            found.append(f"{period.label}: the program answers from {first} to {last} and "
+                         f"{'lacks its pages' if answers else 'lists its pages'}")
+    return found
+
+
+def test_a_program_with_a_last_day_has_the_pages_of_its_own_years() -> None:
+    first, second = ({period.modules[0]} for period in COLA.periods[:2])
+    for days, pages in {("2026-10-01", "2027-09-01"): second, ("2025-10-01", "2026-09-01"): first,
+                        ("2026-09-01", "2026-10-01"): first | second}.items():
+        assert wrong_years(*days, pages) == []
+        for others in (first, second, first | second, set()):
+            assert (wrong_years(*days, others) == []) == (others == pages)
 
 
 # --- households ---------------------------------------------------------------
