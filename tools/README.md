@@ -205,7 +205,8 @@ stand in axiom-encode, `docs/paragraph-replacements.md`.
 `tests/test_paragraph_replacements.py` compares each change of the list with main:
 
 - A pair of an old and a new file comes in only while the old file stands on main with
-  the listed sha256 and the new one doesn't stand there yet.
+  the listed sha256 and the new one doesn't stand there yet. An entry that stands on
+  main also takes a further file while main has its `next_sha256`.
 - It leaves only when one of its two files is gone.
 - It may come back as it stood in an earlier list on main, so a change can be undone.
 - A repair of the old file brings the new sha256 into its entry, in the same pull

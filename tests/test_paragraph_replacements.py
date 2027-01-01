@@ -78,7 +78,7 @@ def stood(old: str, new: str, digest: str, lists: Iterable[years.Tree]) -> bool:
             entry = entries(tree).get(old)
         except tool.ListError:
             continue
-        if entry and entry["sha256"] == digest and new in entry["paragraphs"]:
+        if entry and digest in digests(entry) and new in entry["paragraphs"]:
             return True
     return False
 
@@ -115,12 +115,12 @@ def problems(base: years.Tree, head: years.Tree, earlier: Callable[[], Iterable[
         if head.text(old) is not None and head.text(new) is not None:
             found.append(f"{LIST}: {old} and {new} both stand, so the pair stays in the list")
     for old, new in sorted(pairs(listed) - pairs(before)):
-        if stood(old, new, listed[old]["sha256"], earlier()):
+        text, entry = head.text(old), listed[old]
+        if text is not None and stood(old, new, sha256(text), earlier()):
             continue
-        text, entry = base.text(old), listed[old]
         # Only an entry that stands on main already counts for the next sha256 too.
         counts = digests(entry) if old in before else {entry["sha256"]}
-        if text is None or sha256(text) not in counts:
+        if text is None or text != base.text(old) or sha256(text) not in counts:
             found.append(f"{LIST}: {old} doesn't stand on main with this sha256, so it can't be listed yet")
         if base.text(new) is not None:
             found.append(f"{LIST}: {new} stands on main already, so it can't be listed as a file to come")
@@ -312,6 +312,29 @@ def test_an_entry_that_waits_for_a_repair_takes_further_files(landed) -> None:
     first = Files({OLD: "old"})
     (reason,) = problems(first, changed(first, LIST=written(A, text="x", next_sha256=sha256("old"))))
     assert f"{OLD} doesn't stand on main with this sha256" in reason
+
+
+def test_a_closed_section_comes_back_only_as_it_was(main) -> None:
+    both = changed(main, LIST=written(A), A="a")
+    gone = changed(both, LIST=None, OLD=None)
+    named = written(A, next_sha256=sha256("repaired"))
+    back = changed(both, OLD="repaired", LIST=named)
+    assert len(problems(gone, back, lambda: (both,))) == 2
+    # An earlier list may have named the repair.
+    assert problems(gone, back, lambda: (both, changed(both, LIST=named))) == []
+
+
+NOT_YET = f"{LIST}: {OLD} doesn't stand on main with this sha256, so it can't be listed yet"
+
+
+def test_a_named_repair_brings_no_further_file(landed) -> None:
+    entry = written(A, B, C, next_sha256=sha256("repaired"))
+    assert problems(landed, changed(landed, OLD="repaired", LIST=entry)) == [NOT_YET]
+
+
+def test_a_named_repair_does_not_come_with_the_first_entry(main) -> None:
+    entry = written(A, next_sha256=sha256("repaired"))
+    assert problems(main, changed(main, OLD="repaired", LIST=entry)) == [NOT_YET]
 
 
 @pytest.mark.parametrize("there", [True, False])
