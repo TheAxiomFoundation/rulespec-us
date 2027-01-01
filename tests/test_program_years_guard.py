@@ -311,8 +311,12 @@ def test_an_assembled_program_takes_the_place_of_one_by_hand(repo) -> None:
 def test_a_program_by_hand_without_a_name_has_no_place_to_take(repo, text) -> None:
     repo.write({SPEC: text})
     base = repo.commit("no program")
-    later = assembled(SPEC.replace("2026", "2027"))
+    place = SPEC.replace("2026", "2027")
+    later = assembled(place)
     repo.write({SPEC: None, **later})
+    assert repo.problems(base) == [f"{SPEC}: {years.NO_WAY}"]
+    # Also not that of another one without a name.
+    repo.write({place: later[place].replace("program: us/tax\n", "")})
     assert repo.problems(base) == [f"{SPEC}: {years.NO_WAY}"]
 
 
