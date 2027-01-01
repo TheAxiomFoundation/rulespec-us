@@ -113,11 +113,31 @@ too, with a version that starts in one of the two years, it says so and writes n
 It doesn't look for a second file with a rule that only the later file has.
 
 `tests/test_program_years_guard.py` derives each new entry again for the pull request
-that brings it, and refuses it if one byte differs. It refuses every change to a program
-file, because it has no check for one yet. That holds for the tariff schedule too:
+that brings it, and refuses it if one byte differs. It also refuses every change to a
+program file by hand. That holds for the tariff schedule too:
 `tools/generate_schedule_compositions.py` writes its programs and can compare them
 (`--check`), but the guard doesn't ask it. In both cases, main's last change of the
 file may be undone. Taking a file away is refused, also if that change had added it.
+
+**Assembled programs** are judged by the check `verify-program.yml`, not by this guard.
+`axiom-encode programs assemble` writes such a program from a request under
+`.axiom/composer/`, and the check writes it again and compares it (axiom-encode,
+`docs/program-file-check.md`). The guard steps back if all of this holds:
+
+- The program's first line says that the script wrote it, and the request beside it names
+  this file and has the sha256 that the file gives.
+- A rule of the organization requires the check for main at a full commit. The guard reads
+  that from GitHub's public list of main's rules each time. If it can't read the list, it
+  doesn't step back.
+- The guard's own test asks. It sets `PROGRAM_YEARS_GUARD=1` for the script. Without that,
+  `extend_program_years.py --check` refuses an assembled program too, so whoever asks it
+  has to judge that program itself.
+
+An assembled program may go again together with its request, also without that rule. A program by hand may go in
+the change that brings an assembled one with the same `program`. `provision_rooted_check.py`
+steps back under the same conditions and doesn't count the entries of such a program. It
+also lets a program file be again what it was before main's last change of it, so a change
+that brought an assembled program can be taken back as a whole.
 
 A series has two periods so far. For a third one the script needs a further step.
 
