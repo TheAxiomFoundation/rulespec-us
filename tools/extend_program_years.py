@@ -95,6 +95,13 @@ def _reader(root: Path) -> subprocess.Popen:
     return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
+def _decoded(data: bytes, path: str) -> str:
+    try:
+        return data.decode()
+    except UnicodeDecodeError as error:
+        raise UnicodeError(f"{path}: not readable as text ({error})") from None
+
+
 def _blob(root: Path, name: str) -> str | None:
     """The content of ``commit:path``; None if there is no such file."""
     if "\n" in name:  # It would be two questions.
@@ -112,7 +119,7 @@ def _blob(root: Path, name: str) -> str | None:
     reader.stdout.read(1)
     if kind != "blob":
         raise YearsError(f"{name} isn't a file")
-    return content.decode()
+    return _decoded(content, name.split(":", 1)[1])
 
 
 class Commit:
@@ -145,7 +152,7 @@ class Folder:
 
     def text(self, path: str) -> str | None:
         file = self.root / path
-        return file.read_bytes().decode() if file.is_file() else None
+        return _decoded(file.read_bytes(), path) if file.is_file() else None
 
     def mode(self, path: str) -> str:
         file = self.root / path
@@ -196,8 +203,12 @@ def require_signed(tree: Tree, target: str) -> None:
     path = module_path(target)
     digest = hashlib.sha256((tree.text(path) or "").encode()).hexdigest()
     manifest = tree.text((MANIFESTS / path).with_suffix(".json").as_posix())
-    applied = json.loads(manifest).get("applied_files", []) if manifest else []
-    if {"path": path, "sha256": digest} not in applied:
+    try:
+        record = json.loads(manifest or "{}")
+    except (ValueError, RecursionError):  # The second for very deep brackets.
+        record = None
+    applied = record.get("applied_files") if isinstance(record, dict) else None
+    if not isinstance(applied, list) or {"path": path, "sha256": digest} not in applied:
         raise YearsError(f"{target} isn't signed: no manifest records {path} with this content")
 
 
