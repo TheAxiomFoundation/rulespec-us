@@ -6,7 +6,8 @@ a pull request counts at once. So each change of the list is compared with its b
 a pair comes in only while the old file stands on the base as the entry says, and the new
 one doesn't stand there yet. It may also come back as it stood in an earlier list, so that
 a change can be undone. It leaves only when one of its files is gone. If the old file is
-repaired, its entry gets the new sha256 in the same change.
+repaired, its entry gets the new sha256 in the same change, or had it before as
+``next_sha256``.
 """
 
 from __future__ import annotations
@@ -46,9 +47,12 @@ def entries(tree: years.Tree) -> dict[str, dict]:
     need(data["format"] == FORMAT and isinstance(data["replacements"], dict), f"it needs format: {FORMAT} and entries")
     for old, entry in data["replacements"].items():
         need(isinstance(old, str) and LAW_FILE.fullmatch(old), f"{old!r} isn't the path of a law file")
-        keys = {"sha256", "issue", "paragraphs"}
-        need(isinstance(entry, Mapping) and set(entry) == keys, f"{old} needs sha256, issue and paragraphs")
+        keys, named = {"sha256", "issue", "paragraphs"}, isinstance(entry, Mapping)
+        need(named and set(entry) - {"next_sha256"} == keys, f"{old} needs sha256, issue and paragraphs")
         need(DIGEST.fullmatch(str(entry["sha256"])), f"{old} needs the sha256 of the file")
+        if "next_sha256" in entry:
+            other = DIGEST.fullmatch(str(entry["next_sha256"])) and entry["next_sha256"] != entry["sha256"]
+            need(other, f"{old} needs another sha256 under next_sha256, or no such key")
         need(ISSUE.fullmatch(str(entry["issue"])), f"{old} needs the address of an issue")
         new, below = entry["paragraphs"], old.removesuffix(".yaml") + "/"
         need(isinstance(new, list) and new and all(isinstance(path, str) for path in new), f"{old} needs paragraphs")
@@ -60,6 +64,11 @@ def entries(tree: years.Tree) -> dict[str, dict]:
 
 def pairs(listed: Mapping[str, dict]) -> set[tuple[str, str]]:
     return {(old, new) for old, entry in listed.items() for new in entry["paragraphs"]}
+
+
+def digests(entry: Mapping) -> set[str]:
+    """Those of the old file for which the entry counts."""
+    return {entry[key] for key in ("sha256", "next_sha256") if key in entry}
 
 
 def stood(old: str, new: str, digest: str, lists: Iterable[years.Tree]) -> bool:
@@ -98,9 +107,9 @@ def problems(base: years.Tree, head: years.Tree, earlier: Callable[[], Iterable[
         text = head.text(old)
         if text is None:
             found.append(f"{LIST}: {old} is gone, so its entry has to go")
-        elif sha256(text) != entry["sha256"]:
+        elif sha256(text) not in digests(entry):
             found.append(f"{LIST}: {old} has another sha256. Whoever changes the file changes its entry too")
-        elif old in before and before[old]["sha256"] != entry["sha256"] and text == base.text(old):
+        elif old in before and sha256(text) not in digests(before[old]) and text == base.text(old):
             found.append(f"{LIST}: {old} doesn't change here, so its entry can't get another sha256")
     for old, new in sorted(pairs(before) - pairs(listed)):
         if head.text(old) is not None and head.text(new) is not None:
@@ -108,8 +117,10 @@ def problems(base: years.Tree, head: years.Tree, earlier: Callable[[], Iterable[
     for old, new in sorted(pairs(listed) - pairs(before)):
         if stood(old, new, listed[old]["sha256"], earlier()):
             continue
-        text = base.text(old)
-        if text is None or sha256(text) != listed[old]["sha256"]:
+        text, entry = base.text(old), listed[old]
+        # Only an entry that stands on main already counts for the next sha256 too.
+        counts = digests(entry) if old in before else {entry["sha256"]}
+        if text is None or sha256(text) not in counts:
             found.append(f"{LIST}: {old} doesn't stand on main with this sha256, so it can't be listed yet")
         if base.text(new) is not None:
             found.append(f"{LIST}: {new} stands on main already, so it can't be listed as a file to come")
@@ -266,9 +277,41 @@ def test_a_sha256_does_not_change_without_its_file(landed) -> None:
     assert problems(landed, another) == [OTHER]
     # Main has a repair without its entry. Only undoing it helps.
     forgotten = changed(landed, OLD="repaired")
-    (reason,) = problems(forgotten, changed(forgotten, LIST=written(A, B, text="repaired")))
-    assert reason == f"{LIST}: {OLD} doesn't change here, so its entry can't get another sha256"
+    for entry in (written(A, B, text="repaired"), written(A, B, next_sha256=sha256("repaired"))):
+        (reason,) = problems(forgotten, changed(forgotten, LIST=entry))
+        assert reason == f"{LIST}: {OLD} doesn't change here, so its entry can't get another sha256"
     assert problems(forgotten, changed(forgotten, OLD="old")) == []
+
+
+def test_a_signed_run_can_repair_the_old_file(landed) -> None:
+    """The entry names the repaired file first. It may stay so until somebody changes it."""
+    repaired = sha256("repaired")
+    named = changed(landed, LIST=written(A, B, next_sha256=repaired))
+    assert problems(landed, named) == []
+    after = changed(named, OLD="repaired")
+    assert problems(named, after) == [] == problems(after, changed(after, B="b"))
+    assert problems(after, named) == []  # Undone.
+    assert problems(named, changed(named, OLD="something else")) == [OTHER]
+    # Then it gets the place of the first one.
+    renewed = changed(after, LIST=written(A, B, text="repaired"))
+    assert problems(after, renewed) == []
+    assert problems(named, changed(named, LIST=written(A, B, text="repaired"))) == [OTHER]
+    assert problems(after, changed(after, LIST=written(A, B))) == [OTHER]
+    # And it can be undone after that too, with the entry.
+    assert problems(renewed, after) == [] == problems(renewed, named)
+
+
+def test_an_entry_that_waits_for_a_repair_takes_further_files(landed) -> None:
+    repaired = sha256("repaired")
+    named = changed(landed, LIST=written(A, B, next_sha256=repaired))
+    more = written(A, B, C, next_sha256=repaired)
+    assert problems(named, changed(named, LIST=more)) == []
+    after = changed(named, OLD="repaired")
+    assert problems(after, changed(after, LIST=more)) == []
+    # A first entry has the sha256 that the file has on main.
+    first = Files({OLD: "old"})
+    (reason,) = problems(first, changed(first, LIST=written(A, text="x", next_sha256=sha256("old"))))
+    assert f"{OLD} doesn't stand on main with this sha256" in reason
 
 
 @pytest.mark.parametrize("there", [True, False])
@@ -294,6 +337,11 @@ WRONG = {
     "an entry that is a word": f"format: {FORMAT}\nreplacements: {{{OLD}: x}}\n",
     "a key more": written(A, note="x"),
     "a short digest": written(A, sha256="0" * 63),
+    "a short next digest": written(A, next_sha256="0" * 63),
+    "two next digests": written(A, next_sha256=["0" * 64, "1" * 64]),
+    "no next digest": written(A, next_sha256=None),
+    "the same digest twice": written(A, next_sha256=sha256("old")),
+    "a next digest and a key more": written(A, next_sha256="0" * 64, note="x"),
     "no issue": written(A, issue="later"),
     "no paragraph": written(),
     "a word as paragraphs": written(paragraphs=A),
@@ -320,7 +368,8 @@ def test_after_a_list_that_does_not_load_each_entry_is_new(main) -> None:
 def test_axiom_encode_reads_the_same_lists() -> None:
     reader = pytest.importorskip("axiom_encode.harness.paragraph_replacements")
     assert reader.PARAGRAPH_REPLACEMENTS == LIST
-    assert reader.read_replacements(written(A, B).encode()) == entries(Files({LIST: written(A, B)}))
+    for text in (written(A, B), written(A, B, next_sha256="0" * 64)):
+        assert reader.read_replacements(text.encode()) == entries(Files({LIST: text}))
     for text in WRONG.values():
         with pytest.raises(reader.ReplacementsError):
             reader.read_replacements(text.encode())

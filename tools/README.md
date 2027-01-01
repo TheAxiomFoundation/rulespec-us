@@ -211,6 +211,9 @@ stand in axiom-encode, `docs/paragraph-replacements.md`.
 - A repair of the old file brings the new sha256 into its entry, in the same pull
   request and without a further file. Who reviews the repair compares the old file
   with its paragraphs again.
+- A signed run can't change the list. So the entry names the repaired file first, as
+  `next_sha256`, in a pull request of its own. Once main has the repaired file, a small
+  change puts that in the place of `sha256`. Until then both count.
 - A list that doesn't load is refused.
 
 This test knows which file stood on main first. No check knows which one is right. Who
