@@ -189,6 +189,7 @@ def test_build_reuses_corpus_and_still_compiles_every_program(tmp_path, monkeypa
 
     root = tmp_path / "rulespec-us"
     (root / "programs/us").mkdir(parents=True)
+    (root / "programs/README.md").write_text('{"program": "us/not-a-program"}')
     (root / "us/statutes").mkdir(parents=True)
     (root / "us/statutes/1.yaml").write_text("rules: []\n")
     for name in ("first", "second"):
