@@ -197,6 +197,31 @@ compositions. Tests-only programs may read finished files on open lists.
 Put them and assembler requests (`*.slot-map.yaml`) in
 `.axiom/composer/tests-only/` and mark each one `tests_only: true`.
 
+### New files beside an old one
+
+`.axiom/paragraph-replacements.yaml` names an old file for a whole section and the
+new files that replace it one paragraph at a time. What the list does, and its form,
+stand in axiom-encode, `docs/paragraph-replacements.md`.
+`tests/test_paragraph_replacements.py` compares each change of the list with main:
+
+- A pair of an old and a new file comes in only while the old file stands on main with
+  the listed sha256 and the new one doesn't stand there yet. An entry that stands on
+  main also takes a further file while main has its `next_sha256`.
+- It leaves only when one of its two files is gone.
+- It may come back as it stood in an earlier list on main, so a change can be undone.
+- A repair of the old file brings the new sha256 into its entry, in the same pull
+  request and without a further file. Who reviews the repair compares the old file
+  with its paragraphs again.
+- A signed run can't change the list. So the entry names the repaired file first, as
+  `next_sha256`, in a pull request of its own. Once main has the repaired file, a small
+  change puts that in the place of `sha256`. Until then both count.
+- A list that doesn't load is refused.
+
+This test knows which file stood on main first. No check knows which one is right. Who
+reviews the list compares both.
+
+Repair an old file before its first new file lands, if you can.
+
 ### Review and close
 
 Run `make` after a pin change. Review new open lines and the files it keeps
