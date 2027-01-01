@@ -230,23 +230,6 @@ To say it beside the answer isn't enough.
 - They hold for the program of this name, in every year, and for no other one.
 - The list stays open. Closing still asks for the whole section.
 
-### New files beside an old one
-
-`.axiom/paragraph-replacements.yaml` names an old file for a whole section and the
-new files that replace it one paragraph at a time. axiom-encode leaves these pairs
-out of two checks; its `docs/paragraph-replacements.md` has the form of the list.
-`tests/test_paragraph_replacements.py` compares each change of the list with main:
-
-- An entry comes in only while its old file stands on main with the listed sha256
-  and its new files don't stand there yet.
-- An entry goes when its old file goes.
-- A repair of the old file brings the new sha256 into its entry, in the same pull
-  request and without a further file. Who reviews the repair compares the old file
-  with its paragraphs again.
-- A list that doesn't load is refused.
-
-No check knows which file is older. Who reviews the list looks at both.
-
 ### Review and close
 
 Run `make` after a pin change. Review new open lines and the files it keeps
