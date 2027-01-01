@@ -32,7 +32,7 @@ unless ``AXIOM_REQUIRE_WIRING_EXECUTABLE=1`` (set by the program-artifacts
 workflow, which installs both), in which case a missing tool fails.
 
 All of this is about the program that answers for January 2026. Without one there is
-nothing to check here, and this file can go.
+nothing to check here or in tests/test_az_snap_household_contract.py, and both files can go.
 """
 
 from __future__ import annotations
@@ -56,7 +56,8 @@ import build_program_artifacts as builder  # noqa: E402
 import dated_rule_join as join  # noqa: E402
 
 SPEC = program_for(ROOT, "us-az/snap", "2026-01")
-pytestmark = pytest.mark.skipif(SPEC is None, reason="no us-az/snap program answers for January 2026")
+NO_PROGRAM = "no us-az/snap program answers for January 2026"
+pytestmark = pytest.mark.skipif(SPEC is None, reason=NO_PROGRAM)
 AZ_SCOPE = "policies/des/faa5/na-medical-expenses-and-deduction/medical-deduction"
 AZ_ID = f"us-az:{AZ_SCOPE}"
 AZ_MODULE = ROOT / "us-az" / f"{AZ_SCOPE}.yaml"
@@ -232,6 +233,8 @@ def _missing(reason: str) -> None:
 
 @pytest.fixture(scope="module")
 def compiled(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, str]:
+    if SPEC is None:  # also for tests/test_az_snap_household_contract.py
+        pytest.skip(NO_PROGRAM)
     try:
         import axiom_compose as compose
     except ImportError:
